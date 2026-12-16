@@ -22,8 +22,6 @@ const ManualTask = z.object({
   notes: z.string().max(5000).optional(),
 });
 
-export type OnChange = () => void;
-
 function addLinks(db: Database, taskId: number, links: LinkInput[], now: Date): { added: number; skipped: number } {
   const ins = db.prepare('insert or ignore into task_links(task_id, type, label, url, created_at) values(?, ?, ?, ?, ?)');
   let added = 0;
@@ -31,7 +29,7 @@ function addLinks(db: Database, taskId: number, links: LinkInput[], now: Date): 
   return { added, skipped: links.length - added };
 }
 
-export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () => Date, onChange: OnChange = () => {}): void {
+export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () => Date): void {
   const mustTask = (params: unknown) => {
     const id = idParam(params);
     const row = getTaskRow(db, id);
@@ -85,7 +83,6 @@ export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () =
         for (const tag of b.tags) ins.run(row.id, tag);
       }
     })();
-    onChange();
     return { ok: true };
   });
 
@@ -95,14 +92,12 @@ export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () =
     const row = mustTask(req.params);
     const body = parse(LinksBody, req.body);
     const r = addLinks(db, row.id, Array.isArray(body) ? body : [body], now());
-    onChange();
     return r;
   });
 
   app.delete('/api/task-links/:id', async (req, reply) => {
     const info = db.prepare('delete from task_links where id = ?').run(idParam(req.params));
     if (!info.changes) throw new HttpError(404, '링크를 찾을 수 없습니다');
-    onChange();
     return reply.code(204).send();
   });
 
@@ -121,7 +116,6 @@ export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () =
       db.prepare("update tasks set status = 'done', completed_at = ?, completed_by = 'user' where id = ?").run(t.toISOString(), row.id);
       recordUserEvent(db, 'user_done', { sessionId: row.session_id, taskId: row.id, now: t });
     })();
-    onChange();
     return { ok: true };
   });
 
@@ -131,14 +125,12 @@ export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () =
       db.prepare('update tasks set archived = 1 where id = ?').run(row.id);
       recordUserEvent(db, 'user_archive', { sessionId: row.session_id, taskId: row.id, now: now() });
     })();
-    onChange();
     return { ok: true };
   });
 
   app.post('/api/tasks/:id/unarchive', async (req) => {
     const row = mustTask(req.params);
     db.prepare('update tasks set archived = 0 where id = ?').run(row.id);
-    onChange();
     return { ok: true };
   });
 
@@ -165,7 +157,6 @@ export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () =
       const owner = db.prepare('select project_id from project_remotes where remote = ?').get(row.remote) as { project_id: number };
       return owner.project_id === projectId;
     })();
-    onChange();
     return { remoteLinked };
   });
 
@@ -186,14 +177,12 @@ export function registerTaskRoutes(app: FastifyInstance, db: Database, now: () =
       if (b.links) addLinks(db, taskId, b.links, t);
       return taskId;
     })();
-    onChange();
     return reply.code(201).send({ id });
   });
 
   app.delete('/api/tasks/:id', async (req, reply) => {
     const row = mustTask(req.params);
     db.prepare('delete from tasks where id = ?').run(row.id);
-    onChange();
     return reply.code(204).send();
   });
 }

@@ -9,17 +9,21 @@ import { registerToolRoutes } from './tools/routes.js';
 import { registerDeviceRoutes } from './devices/routes.js';
 import { registerEventRoutes } from './events/routes.js';
 import { registerTaskRoutes } from './tasks/routes.js';
+import { createBus, type Bus } from './live/bus.js';
+import { registerLive } from './live/sse.js';
 
-export type AppDeps = { db: Database; config: Config; now?: () => Date };
+export type AppDeps = { db: Database; config: Config; now?: () => Date; bus?: Bus };
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const now = deps.now ?? (() => new Date());
+  const bus = deps.bus ?? createBus();
   const app = Fastify({ logger: false, trustProxy: 'loopback, linklocal, uniquelocal' });
   registerErrorHandler(app);
   app.register(cookie);
   app.get('/api/health', async () => ({ ok: true }));
   app.after(() => {
     registerAuth(app, deps, now);
+    registerLive(app, bus);
     registerProjectRoutes(app, deps.db, now);
     registerToolRoutes(app, deps.db);
     registerDeviceRoutes(app, deps.db, now);
