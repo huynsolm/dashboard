@@ -1,0 +1,47 @@
+# 1단계 구현 기록 (계획과 다르게 정한 것)
+
+구현 중 계획서와 다르게 정하거나 계획서에 없던 것을 정한 기록이다. 형식: 결정 — 이유 — 틀렸을 때 비용.
+
+- Task 1: Ruling: test helper uses a bare in-memory DB until Task 2 adds openDb/migrate — openDb does not exist yet — none (Task 2 swaps it)
+- Task 1: Ruling: npm 'test' at root runs server then web (--if-present) — web workspace comes in Task 11 — none
+- Task 3: Ruling: checkSecondFactor is async and takes now (otplib v13 verify is async) — library API — none
+- Task 3: Ruling: login is refused while no TOTP secret is set (no password-only login) — spec requires 2FA — owner must run setup-totp before first login
+- Task 3: Ruling: TOTP epochTolerance 30s; no replay guard for a reused code within its window — small personal app, rate limit covers brute force — a code seen over the shoulder works for ~60s
+- Task 3: Ruling: added qrcode-terminal dependency for the CLI QR — plan asks for a terminal QR — tiny dep
+- Task 4: Ruling: POST /api/projects returns 201 with the full project (incl. id); GET /api/projects/:id adds todos — plan names fields only — none
+- Task 4: Ruling: unrecognized remote → 400 (plan silent) — must not store junk or token-bearing strings — none
+- Task 4: Ruling: shared HttpError + error handler in src/http.ts (ZodError→400 Korean message) — needed by every route — none
+- Task 7: Ruling: branch split only when both the open task's branch and the event branch are feature branches and differ; a task on main/master/null adopts the feature branch — rule 5 text conflicts with its own test (main→feat/a same task) — a task begun on main and moved to a branch is treated as one task
+- Task 7: Ruling: work_start on an archived open task un-archives it (plan rule: archived=0) — follows plan — user-archived session that resumes reappears
+- Task 7: Ruling: rate limit counts every authenticated request (incl. duplicates/invalid) in memory per device; resets on restart — simple and enough for 1 user — a restart forgives a burst
+- Task 7: Ruling: session cookie does not authorize /api/events (Bearer device token only) — tests it — none
+- Task 8: Ruling: stale/unconfirmed apply only to running/waiting/approval; error/canceled/done shown as-is — plan example shows done unaffected — an old error task never shows as stale
+- Task 8: Ruling: manual tasks (no session) count as their own session for conflicts — plan silent — two manual tasks on same remote+branch would flag
+- Task 8: Ruling: primaryUrl uses task links only (no project-link fallback) — plan lists task-link priority — task with no links shows no main button
+- Task 8: Ruling: TaskView adds projectId, archived, completedAt; unarchive records no event (no kind for it in schema) — UI needs them; kinds fixed by schema — none
+- Task 8: Ruling: POST /api/tasks/:id/project accepts projectId null to unassign — plan silent — none
+- Task 9: Ruling: board notifications come from one onResponse hook on any successful non-GET /api/* (except login/logout/link-opens/links-parse) instead of per-route emits — covers projects/todos/devices too with one rule — a no-op write still triggers one refresh
+- Task 9: Ruling: coalescing is trailing (first change schedules one flush 500ms later) — plan's test expects exactly one event for a 200ms burst — UI updates up to 0.5s late
+- Task 10: Ruling: importJson is async (db.backup is async) and returns {preImportBackup, devicesRevoked} — library API — none
+- Task 10: Ruling: a backup file must contain every IMPORT_ORDER table; partial files are rejected (400) — a partial file would otherwise wipe missing tables — cannot restore a hand-trimmed file
+- Task 10: Ruling: unknown columns are dropped (whitelist from pragma table_info); import errors surface as 400 — avoids SQL built from file keys — none
+- Task 10: Ruling: backup file names use KST (biny-YYYYMMDD-HHmm.db); retention is by the name's time, pre-import-*.db files are never pruned — matches what the owner sees — pre-import files accumulate until deleted by hand
+- Task 11: Ruling: added GET/PATCH /api/settings (staleHours, hostingerUrl) — settings screen needs them, plan names the keys but no route — none
+- Task 11: Ruling: /api/system adds appMemMb (dashboard RSS); memUsedPct is /proc/meminfo (host view) — owner wants both the 256MB app and the server — none
+- Task 11: Ruling: security headers (CSP self, nosniff, no-referrer, frame DENY) on every response — not in plan; cheap hardening for a public URL — inline scripts are not allowed, so the UI must not use any
+- Task 11: Ruling: tiny history-API router instead of react-router; types hand-copied into web/src/types.ts — fewer deps for a small app — server/web types can drift (no shared package)
+- Task 11: Ruling: static served with wildcard + explicit GET / and no index.html fallback for paths with a file extension — found by screenshot check (stale asset got HTML, / got 403) — none
+- Task 11: Ruling: screenshots checked at 375/1280 light+dark (home), light for other pages; date inputs show the browser locale — headless browser is en-US — none
+- Task 11: Ruling: added /tasks/new manual-task page and SOURCE_LABEL.server '자동(서버)' — spec 7.1 needs manual registration; server source exists in schema — none
+- Task 12: Ruling: npm ci --ignore-scripts and no compiler in the image — better-sqlite3 13 and argon2 ship prebuilt binaries loaded at runtime; the image's npm otherwise ran node-gyp — a future dep needing a compile step would break the build (CI would show it)
+- Task 12: Ruling: admin CLI in production is 'docker compose exec biny-ai node server/dist/auth/cli.js …' (plan said npm -w server run admin, which needs tsx, a dev dep) — prod image has no dev deps — none
+- Task 12: Ruling: compose adds cap_drop ALL, no-new-privileges, log rotation 10m×3 beyond the plan — hardening, no functional cost — none
+- Task 12: Ruling: workflow also runs tests on pull_request (no push) — catches failures before merge — none
+- Task 12: Step 2 verified locally with Docker (proxy-only test Dockerfile copy): health ok, '1000:1000 268435456 healthy', ~40MiB RSS, CLI set-password/setup-totp, login 204, backup written to /backups
+- Task 12: Step 6 (server deploy) NOT done — needs owner approval per their instruction
+- Final review: self-review (no subagent tool used — session rule: no agents unless the user asks)
+- Final: Ruling: board query skipped archived/old done tasks in SQL — fixed without a new RED test because visible behavior is unchanged (covered by 'old done tasks hidden from cards unless all'); suite 127/127 + 12/12 — home slowing down as history grows
+- Final: minor (deferred): 'other' events (e.g. Codex PreToolUse) refresh only the session, so a 3h+ tool-only run shows '확인 필요' — plan rule; revisit in stage 2 with real hooks
+- Final: minor (deferred): TOTP code can be reused within its ~60s window (no replay guard)
+- Final: minor (deferred): pre-import-*.db backups are never pruned
+- Final: minor (deferred): web types are hand-copied from server (can drift)
