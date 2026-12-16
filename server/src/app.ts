@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import type { Database } from 'better-sqlite3';
 import type { Config } from './config.js';
 import { registerAuth } from './auth/routes.js';
+import { registerCsrfGuard } from './auth/csrf.js';
 import { registerErrorHandler } from './http.js';
 import { registerProjectRoutes } from './projects/routes.js';
 import { registerToolRoutes } from './tools/routes.js';
@@ -26,6 +27,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerWeb(app, deps.config.webDir);
   app.get('/api/health', async () => ({ ok: true }));
   app.after(() => {
+    registerCsrfGuard(app, deps.config.publicUrl);
     registerAuth(app, deps, now);
     registerLive(app, bus);
     registerProjectRoutes(app, deps.db, now);
