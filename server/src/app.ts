@@ -8,6 +8,7 @@ import { registerProjectRoutes } from './projects/routes.js';
 import { registerToolRoutes } from './tools/routes.js';
 import { registerDeviceRoutes } from './devices/routes.js';
 import { registerEventRoutes } from './events/routes.js';
+import { registerTaskRoutes } from './tasks/routes.js';
 
 export type AppDeps = { db: Database; config: Config; now?: () => Date };
 
@@ -23,6 +24,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     registerToolRoutes(app, deps.db);
     registerDeviceRoutes(app, deps.db, now);
     registerEventRoutes(app, deps.db, now);
+    registerTaskRoutes(app, deps.db, now);
   });
   return app;
 }
