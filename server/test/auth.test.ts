@@ -96,6 +96,7 @@ test('password change needs current password and logs out others', async () => {
   expect((await app.inject({ url: '/api/me', headers: { cookie: a } })).statusCode).toBe(200);
   expect((await app.inject({ url: '/api/me', headers: { cookie: b } })).statusCode).toBe(401);
   expect((await login(app, 'old-password-1', await totp())).statusCode).toBe(401);
+  clock.t = new Date(clock.t.getTime() + 30_000); // 이미 쓴 코드는 다시 못 쓰므로 다음 구간의 코드로
   expect((await login(app, 'new-password-123', await totp())).statusCode).toBe(204);
 });
 
@@ -142,4 +143,15 @@ test('공개 API는 인코딩 여부와 관계없이 열려 있고 나머지 /ap
   for (const url of ['/api/me', '/api/board', '/api/projects', '/api/devices', '/api/settings', '/api/system', '/api/backup/status', '/api/tools']) {
     expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(401);
   }
+});
+
+test('한 번 쓴 인증 코드는 60초 안이라도 다시 쓸 수 없다', async () => {
+  const { app, clock, totp } = await appWithUser('pw');
+  const code = await totp();
+  expect((await login(app, 'pw', code)).statusCode).toBe(204);
+  expect((await login(app, 'pw', code)).statusCode).toBe(401); // 같은 코드 재사용
+  clock.t = new Date(clock.t.getTime() + 10_000);
+  expect((await login(app, 'pw', code)).statusCode).toBe(401); // 아직 같은 30초 구간
+  clock.t = new Date(clock.t.getTime() + 30_000);
+  expect((await login(app, 'pw', await totp())).statusCode).toBe(204); // 다음 구간의 새 코드
 });
