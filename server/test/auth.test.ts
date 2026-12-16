@@ -1,0 +1,122 @@
+import { test, expect } from 'vitest';
+import { generate } from 'otplib';
+import { buildApp } from '../src/app.js';
+import { hashPassword } from '../src/auth/password.js';
+import { setupTotp } from '../src/auth/totp.js';
+import { testDeps } from './helpers.js';
+
+const DAY = 86_400_000;
+
+async function appWithUser(pw: string) {
+  const clock = { t: new Date('2026-12-16T03:00:00Z') };
+  const deps = testDeps({ now: () => clock.t });
+  deps.db.prepare('insert into users(id, password_hash) values(1, ?)').run(await hashPassword(pw));
+  const { recoveryCodes } = setupTotp(deps.db);
+  const secret = (deps.db.prepare('select totp_secret s from users').get() as { s: string }).s;
+  const app = buildApp(deps);
+  const totp = () => generate({ secret, epoch: Math.floor(clock.t.getTime() / 1000) });
+  return { app, deps, clock, totp, recoveryCodes };
+}
+
+function login(app: ReturnType<typeof buildApp>, password: string, code: string, headers: Record<string, string> = {}) {
+  return app.inject({ method: 'POST', url: '/api/login', payload: { password, code }, headers });
+}
+
+function cookieOf(res: { headers: Record<string, unknown> }): string {
+  const raw = res.headers['set-cookie'];
+  const first = Array.isArray(raw) ? raw[0] : String(raw);
+  return first.split(';')[0];
+}
+
+test('login requires password and totp', async () => {
+  const { app, totp } = await appWithUser('pw-1234');
+  expect((await login(app, 'pw-1234', '000000')).statusCode).toBe(401);
+  expect((await login(app, 'wrong', await totp())).statusCode).toBe(401);
+  const ok = await login(app, 'pw-1234', await totp());
+  expect(ok.statusCode).toBe(204);
+  expect(ok.headers['set-cookie']).toMatch(/biny_sid=.*HttpOnly/);
+  expect(ok.headers['set-cookie']).toMatch(/SameSite=Lax/);
+  const me = await app.inject({ url: '/api/me', headers: { cookie: cookieOf(ok) } });
+  expect(me.statusCode).toBe(200);
+  expect(me.json()).toEqual({ ok: true });
+});
+
+test('protected route needs session', async () => {
+  const { app } = await appWithUser('pw');
+  const res = await app.inject({ url: '/api/me' });
+  expect(res.statusCode).toBe(401);
+  expect(res.json()).toEqual({ error: '로그인이 필요합니다' });
+  expect((await app.inject({ url: '/api/me', headers: { cookie: 'biny_sid=forged' } })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/health' })).statusCode).toBe(200);
+});
+
+test('recovery code works once', async () => {
+  const { app, recoveryCodes } = await appWithUser('pw');
+  expect(recoveryCodes).toHaveLength(8);
+  expect(recoveryCodes[0]).toMatch(/^[A-Z2-9]{10}$/);
+  expect((await login(app, 'pw', recoveryCodes[0])).statusCode).toBe(204);
+  expect((await login(app, 'pw', recoveryCodes[0])).statusCode).toBe(401);
+  expect((await login(app, 'pw', recoveryCodes[1])).statusCode).toBe(204);
+});
+
+test('5 failures in 15 minutes returns 429', async () => {
+  const { app, clock, totp } = await appWithUser('pw');
+  for (let i = 0; i < 5; i++) expect((await login(app, 'bad', '000000')).statusCode).toBe(401);
+  expect((await login(app, 'pw', await totp())).statusCode).toBe(429);
+  clock.t = new Date(clock.t.getTime() + 16 * 60_000);
+  expect((await login(app, 'pw', await totp())).statusCode).toBe(204);
+});
+
+test('session expires after 14 days', async () => {
+  const { app, clock, totp } = await appWithUser('pw');
+  const cookie = cookieOf(await login(app, 'pw', await totp()));
+  clock.t = new Date(clock.t.getTime() + 14 * DAY - 1000);
+  expect((await app.inject({ url: '/api/me', headers: { cookie } })).statusCode).toBe(200);
+  clock.t = new Date(clock.t.getTime() + 2000);
+  expect((await app.inject({ url: '/api/me', headers: { cookie } })).statusCode).toBe(401);
+});
+
+test('logout ends the session', async () => {
+  const { app, totp } = await appWithUser('pw');
+  const cookie = cookieOf(await login(app, 'pw', await totp()));
+  expect((await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie } })).statusCode).toBe(204);
+  expect((await app.inject({ url: '/api/me', headers: { cookie } })).statusCode).toBe(401);
+});
+
+test('password change needs current password and logs out others', async () => {
+  const { app, totp, clock } = await appWithUser('old-password-1');
+  const a = cookieOf(await login(app, 'old-password-1', await totp()));
+  clock.t = new Date(clock.t.getTime() + 60_000);
+  const b = cookieOf(await login(app, 'old-password-1', await totp()));
+  const change = (cookie: string, current: string, next: string) =>
+    app.inject({ method: 'POST', url: '/api/account/password', headers: { cookie }, payload: { current, next } });
+  expect((await change(a, 'wrong', 'new-password-123')).statusCode).toBe(401);
+  expect((await change(a, 'old-password-1', 'short')).statusCode).toBe(400);
+  expect((await change(a, 'old-password-1', 'new-password-123')).statusCode).toBe(204);
+  expect((await app.inject({ url: '/api/me', headers: { cookie: a } })).statusCode).toBe(200);
+  expect((await app.inject({ url: '/api/me', headers: { cookie: b } })).statusCode).toBe(401);
+  expect((await login(app, 'old-password-1', await totp())).statusCode).toBe(401);
+  expect((await login(app, 'new-password-123', await totp())).statusCode).toBe(204);
+});
+
+test('client ip comes from X-Forwarded-For behind docker bridge', async () => {
+  const { app, totp } = await appWithUser('pw');
+  const via = (ip: string) => ({ 'x-forwarded-for': ip });
+  for (let i = 0; i < 5; i++) {
+    const res = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'bad', code: '000000' }, headers: via('1.2.3.4'), remoteAddress: '172.18.0.1' });
+    expect(res.statusCode).toBe(401);
+  }
+  const blocked = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', code: await totp() }, headers: via('1.2.3.4'), remoteAddress: '172.18.0.1' });
+  expect(blocked.statusCode).toBe(429);
+  const other = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', code: await totp() }, headers: via('5.6.7.8'), remoteAddress: '172.18.0.1' });
+  expect(other.statusCode).toBe(204);
+});
+
+test('untrusted remote cannot spoof X-Forwarded-For', async () => {
+  const { app, totp } = await appWithUser('pw');
+  for (let i = 0; i < 5; i++) {
+    await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'bad', code: '000000' }, headers: { 'x-forwarded-for': `9.9.9.${i}` }, remoteAddress: '8.8.8.8' });
+  }
+  const res = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', code: await totp() }, headers: { 'x-forwarded-for': '9.9.9.99' }, remoteAddress: '8.8.8.8' });
+  expect(res.statusCode).toBe(429);
+});
