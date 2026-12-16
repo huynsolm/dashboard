@@ -1,0 +1,59 @@
+import { test, expect } from 'vitest';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { systemStatus } from '../src/system.js';
+import { authedApp, tmpDir } from './helpers.js';
+import { loadConfig } from '../src/config.js';
+
+test('system status reads meminfo and disk', async () => {
+  const dir = tmpDir();
+  const meminfo = join(dir, 'meminfo');
+  writeFileSync(meminfo, 'MemTotal:        8000000 kB\nMemFree:          100000 kB\nMemAvailable:    2000000 kB\n');
+  const s = await systemStatus({ dataDir: dir, meminfoPath: meminfo });
+  expect(s.memUsedPct).toBe(75);
+  expect(s.diskUsedPct).toBeGreaterThanOrEqual(0);
+  expect(s.diskUsedPct).toBeLessThanOrEqual(100);
+  expect(s.uptimeSec).toBeGreaterThanOrEqual(0);
+  expect(s.appMemMb).toBeGreaterThan(0);
+});
+
+test('system status returns null for what it cannot read', async () => {
+  const s = await systemStatus({ dataDir: '/no/such/dir', meminfoPath: '/no/such/meminfo' });
+  expect(s.memUsedPct).toBeNull();
+  expect(s.diskUsedPct).toBeNull();
+});
+
+test('GET /api/system works without /proc/meminfo', async () => {
+  const { call } = authedApp({ config: { ...loadConfig({}), cookieSecure: false, dataDir: '/no/such/dir', meminfoPath: '/no/such/meminfo' } });
+  const res = await call('GET', '/api/system');
+  expect(res.statusCode).toBe(200);
+  expect(res.json()).toMatchObject({ memUsedPct: null, diskUsedPct: null });
+});
+
+test('settings api', async () => {
+  const { call } = authedApp();
+  expect((await call('GET', '/api/settings')).json()).toEqual({ staleHours: 3, hostingerUrl: 'https://hpanel.hostinger.com' });
+  expect((await call('PATCH', '/api/settings', { staleHours: 5 })).json()).toMatchObject({ staleHours: 5 });
+  expect((await call('PATCH', '/api/settings', { staleHours: 0 })).statusCode).toBe(400);
+  expect((await call('PATCH', '/api/settings', { hostingerUrl: 'javascript:1' })).statusCode).toBe(400);
+});
+
+test('serves the web app and falls back to index.html, api 404 stays json', async () => {
+  const web = tmpDir();
+  mkdirSync(join(web, 'assets'));
+  writeFileSync(join(web, 'index.html'), '<!doctype html><title>BINY</title>');
+  writeFileSync(join(web, 'assets', 'app.js'), 'console.log(1)');
+  const { app, call } = authedApp({ config: { ...loadConfig({}), cookieSecure: false, webDir: web } });
+  const page = await app.inject({ url: '/tasks/3' });
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('BINY');
+  expect(page.headers['x-content-type-options']).toBe('nosniff');
+  expect(page.headers['content-security-policy']).toContain("default-src 'self'");
+  expect((await app.inject({ url: '/assets/app.js' })).body).toBe('console.log(1)');
+  const api = await app.inject({ url: '/api/nope' });
+  expect(api.statusCode).toBe(401); // 로그인 없이 /api는 401
+  const apiAuthed = await call('GET', '/api/nope');
+  expect(apiAuthed.statusCode).toBe(404);
+  expect(apiAuthed.json()).toEqual({ error: '찾을 수 없습니다' });
+  expect((await app.inject({ method: 'POST', url: '/somewhere' })).statusCode).toBe(404);
+});

@@ -12,6 +12,8 @@ import { registerTaskRoutes } from './tasks/routes.js';
 import { createBus, type Bus } from './live/bus.js';
 import { registerLive } from './live/sse.js';
 import { registerBackupRoutes } from './backup/routes.js';
+import { registerSettingsRoutes } from './settingsRoutes.js';
+import { registerWeb } from './web.js';
 
 export type AppDeps = { db: Database; config: Config; now?: () => Date; bus?: Bus };
 
@@ -21,6 +23,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: 'loopback, linklocal, uniquelocal' });
   registerErrorHandler(app);
   app.register(cookie);
+  registerWeb(app, deps.config.webDir);
   app.get('/api/health', async () => ({ ok: true }));
   app.after(() => {
     registerAuth(app, deps, now);
@@ -31,6 +34,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     registerEventRoutes(app, deps.db, now);
     registerTaskRoutes(app, deps.db, now);
     registerBackupRoutes(app, deps.db, deps.config.backupDir, now);
+    registerSettingsRoutes(app, deps.db, deps.config);
   });
   return app;
 }
