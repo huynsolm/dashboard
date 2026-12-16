@@ -25,7 +25,7 @@
 - Task 10: Ruling: importJson is async (db.backup is async) and returns {preImportBackup, devicesRevoked} — library API — none
 - Task 10: Ruling: a backup file must contain every IMPORT_ORDER table; partial files are rejected (400) — a partial file would otherwise wipe missing tables — cannot restore a hand-trimmed file
 - Task 10: Ruling: unknown columns are dropped (whitelist from pragma table_info); import errors surface as 400 — avoids SQL built from file keys — none
-- Task 10: Ruling: backup file names use KST (biny-YYYYMMDD-HHmm.db); retention is by the name's time, pre-import-*.db files are never pruned — matches what the owner sees — pre-import files accumulate until deleted by hand
+- Task 10: Ruling (changed in review round 1 to biny-YYYYMMDD-HHmmss.db, unique suffix -2.. on collision): backup file names use KST (biny-YYYYMMDD-HHmm.db); retention is by the name's time, pre-import-*.db files are never pruned — matches what the owner sees — pre-import files accumulate until deleted by hand
 - Task 11: Ruling: added GET/PATCH /api/settings (staleHours, hostingerUrl) — settings screen needs them, plan names the keys but no route — none
 - Task 11: Ruling: /api/system adds appMemMb (dashboard RSS); memUsedPct is /proc/meminfo (host view) — owner wants both the 256MB app and the server — none
 - Task 11: Ruling: security headers (CSP self, nosniff, no-referrer, frame DENY) on every response — not in plan; cheap hardening for a public URL — inline scripts are not allowed, so the UI must not use any
@@ -43,5 +43,26 @@
 - Final: Ruling: board query skipped archived/old done tasks in SQL — fixed without a new RED test because visible behavior is unchanged (covered by 'old done tasks hidden from cards unless all'); suite 127/127 + 12/12 — home slowing down as history grows
 - Final: minor (deferred): 'other' events (e.g. Codex PreToolUse) refresh only the session, so a 3h+ tool-only run shows '확인 필요' — plan rule; revisit in stage 2 with real hooks
 - Final: minor (deferred): TOTP code can be reused within its ~60s window (no replay guard)
-- Final: minor (deferred): pre-import-*.db backups are never pruned
+- Final: minor (deferred): pre-import-*.db backups are never pruned — FIXED in review round 1 (14-day pruning)
 - Final: minor (deferred): web types are hand-copied from server (can drift)
+
+## Review round 1 (Codex + Antigravity, on a019b42)
+
+Each finding was checked against the code; every fix below has a test that failed first. See docs/review-response-stage1.md for the per-finding answers.
+
+- Ruling: auth decides by the matched route (req.routeOptions.url), plus the decoded path for unmatched /api URLs — req.url prefix check let /%61pi/... skip login — none
+- Ruling: CSRF guard rejects non-GET requests with Sec-Fetch-Site same-site/cross-site or an Origin whose host is neither the Host header nor PUBLIC_URL; requests without Origin pass; /api/events (Bearer only) exempt — SameSite=Lax cookies are sent from sibling *.biny.cloud sites — a non-browser client that forges Origin is not a CSRF threat
+- Ruling: the "current task" of a session is its latest task only, when not done; older unfinished tasks are never revived — reviewer repro (done latest → old waiting task reused) — an old unfinished task stays as it is until the owner acts on it
+- Ruling: work_start splits when the normalized remote differs from the task's remote — repo switch inside one session — none
+- Ruling: waiting/approval/error/canceled/work_done promote the task branch from default/unknown to the event's feature branch (same repo only) — branch created mid-turn — none
+- Ruling: work_start/waiting/approval reopen an ended session — resumed session without SessionStart stayed '완료 확인 필요' — none
+- Ruling: conflicts skip tasks with no branch — unknown branch cannot prove a clash — two branchless sessions on one repo are not flagged
+- Ruling: import validates URL columns (HttpUrlSchema) and hostinger_url, re-normalizes remotes (rejects unknown), regenerates resume_command from tool+external_id; any bad value cancels the whole import — same rules as the API — none
+- Ruling: process.umask(0o077) in main and the CLI; backup dir 0700, backup files 0600 — backups hold password hash and TOTP secret — none
+- Ruling: project links keep their id on save (client sends id; foreign ids become new rows); migration 002 adds triggers that drop link_opens of deleted links — ids were reused, showing a never-opened link as recent — none
+- Ruling: container UID 10001 (not 1000, which is usually a real account on Ubuntu); internal port fixed at 3080 (HOST_PORT for the host side); IMAGE_TAG required (no latest) with an image history file and before-update backup (cli backup-now) for rollback — reviewer findings 01/08/10 — deploy README steps changed
+- Ruling: nginx sets X-Forwarded-For to $remote_addr — nginx is the edge, client-sent chains are discarded — none
+- Ruling: CI builds the image, runs it like the server (UID 10001, read-only, 256MB), checks health, web, 401 on /api/me, CLI set-password and backup-now, file mode 0600, and only then pushes; the image job also runs on PRs without pushing — reviewers asked for a run check — none
+- Verified locally with Docker (base image from public.ecr.aws mirror because Docker Hub returned 429; same official image): smoke script from the workflow passed; idle container ~42MiB
+- UI: task title link records opens; stale/unconfirmed rows dimmed (CSS was missing); title saves on Enter / '제목 저장' button; backup file input resets
+- Deferred: Codex resume command (stage 2, needs the real CLI); home 'today' quick check; mobile link-list accordion / favorites-first collapse; trustProxy left as is (the nginx change closes the spoofing path)

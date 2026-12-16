@@ -1,5 +1,7 @@
 # 1단계 코드 검수 요청 (Codex · Antigravity)
 
+> **1차 검수 반영 결과는 [review-response-stage1.md](review-response-stage1.md)에 있습니다.** 재검수는 그 문서의 표를 기준으로 봐 주세요.
+
 BINY AI Command Center 1단계(코어 서버 + 화면 + 배포 파일) 코드가 완성되었습니다. **실제 서버 배포 전에** 검수를 부탁드립니다.
 
 ## 대상
@@ -88,7 +90,7 @@ deploy/                  Dockerfile, docker-compose.yml, nginx/biny-ai.conf, REA
 
 ### 3. 기존 서버 보호 (Hostinger KVM 2)
 
-- `deploy/docker-compose.yml`: 비root(1000:1000), `mem_limit: 256m`, 힙 160MB, `127.0.0.1:3080`만 열림, 읽기 전용 파일 시스템, 권한 축소.
+- `deploy/docker-compose.yml`: 비root(1차 검수 후 전용 UID 10001), `mem_limit: 256m`, 힙 160MB, `127.0.0.1:3080`만 열림, 읽기 전용 파일 시스템, 권한 축소.
 - `deploy/nginx/biny-ai.conf`: 새 파일 하나만 추가, SSE용 버퍼링 끔. 기존 14개 사이트에 영향이 없는지.
 - `deploy/README.md`의 순서·백업·되돌리기·배포 전후 포트 비교가 충분한지.
 - Dockerfile은 `npm ci --ignore-scripts`로 컴파일 없이 빌드합니다(better-sqlite3·argon2가 미리 빌드된 파일을 씀). 이 판단이 위험한지.
