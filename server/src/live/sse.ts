@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Bus } from './bus.js';
+import { routeOf } from '../auth/routes.js';
 
 const PING_MS = 25_000;
 // 변경 알림이 필요 없는 요청(로그인·열람 기록 등)
@@ -9,8 +10,8 @@ export function registerLive(app: FastifyInstance, bus: Bus): void {
   // 데이터를 바꾸는 요청이 성공하면 화면에 알린다
   app.addHook('onResponse', async (req, reply) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
-    const path = req.url.split('?')[0];
-    if (!path.startsWith('/api/') || QUIET.has(path) || reply.statusCode >= 400) return;
+    const route = routeOf(req);
+    if (!route || !route.startsWith('/api/') || QUIET.has(route) || reply.statusCode >= 400) return;
     bus.emit('board');
   });
 

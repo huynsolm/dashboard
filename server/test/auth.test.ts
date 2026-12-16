@@ -120,3 +120,26 @@ test('untrusted remote cannot spoof X-Forwarded-For', async () => {
   const res = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', code: await totp() }, headers: { 'x-forwarded-for': '9.9.9.99' }, remoteAddress: '8.8.8.8' });
   expect(res.statusCode).toBe(429);
 });
+
+test('퍼센트 인코딩한 주소로 보호 API를 우회할 수 없다', async () => {
+  const app = buildApp(testDeps());
+  for (const [method, url] of [
+    ['GET', '/%61pi/me'],
+    ['GET', '/api/%6de'],
+    ['GET', '/%61pi/backup/export'],
+    ['POST', '/%61pi/devices'],
+    ['GET', '/%61pi/stream'],
+  ] as const) {
+    const r = await app.inject({ method, url, ...(method === 'POST' ? { payload: { name: 'x' } } : {}) });
+    expect(r.statusCode, `${method} ${url}`).not.toBe(200);
+    expect(r.statusCode, `${method} ${url}`).not.toBe(201);
+  }
+});
+
+test('공개 API는 인코딩 여부와 관계없이 열려 있고 나머지 /api는 모두 로그인 필요', async () => {
+  const app = buildApp(testDeps());
+  expect((await app.inject({ method: 'GET', url: '/%61pi/health' })).statusCode).toBe(200);
+  for (const url of ['/api/me', '/api/board', '/api/projects', '/api/devices', '/api/settings', '/api/system', '/api/backup/status', '/api/tools']) {
+    expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(401);
+  }
+});

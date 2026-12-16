@@ -12,6 +12,20 @@ const PUBLIC_PATHS = new Set(['/api/health', '/api/login', '/api/events']);
 const LoginBody = z.object({ password: z.string().min(1).max(200), code: z.string().min(1).max(20) });
 const PasswordBody = z.object({ current: z.string().min(1).max(200), next: z.string().max(200) });
 
+/** 요청이 매칭된 라우트 패턴(예: /api/tasks/:id). 없는 주소면 undefined */
+export function routeOf(req: FastifyRequest): string | undefined {
+  return req.routeOptions.url;
+}
+
+function decodedPath(req: FastifyRequest): string {
+  const raw = req.url.split('?')[0];
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export function sessionId(req: FastifyRequest): string | undefined {
   return req.cookies[COOKIE];
 }
@@ -20,8 +34,11 @@ export function registerAuth(app: FastifyInstance, deps: AppDeps, now: () => Dat
   const { db, config } = deps;
 
   app.addHook('onRequest', async (req, reply) => {
-    const path = req.url.split('?')[0];
-    if (!path.startsWith('/api/') || PUBLIC_PATHS.has(path)) return;
+    // 원본 주소 문자열(req.url)이 아니라 라우터가 실제로 찾은 라우트로 판단한다.
+    // req.url로 판단하면 /%61pi/me처럼 인코딩한 주소가 검사를 건너뛴다.
+    const route = routeOf(req);
+    const isApi = route?.startsWith('/api/') || decodedPath(req).startsWith('/api/');
+    if (!isApi || (route && PUBLIC_PATHS.has(route))) return;
     const sid = sessionId(req);
     if (!sid || !getSession(db, sid, now())) {
       return reply.code(401).send({ error: '로그인이 필요합니다' });
