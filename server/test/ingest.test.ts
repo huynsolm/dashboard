@@ -285,3 +285,30 @@ test('끝난 세션에 SessionStart 없이 작업이 오면 세션을 다시 연
   expect(session()).toMatchObject({ state: 'open', ended_at: null });
   expect(tasks().at(-1)).toMatchObject({ status: 'running' });
 });
+
+test('저장소를 바꿨는데 브랜치 정보가 없으면 이전 저장소의 브랜치를 쓰지 않는다', async () => {
+  const { ev, tick, tasks, session } = setup();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/a.git', branch: 'feat/a' });
+  tick();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/b.git' }); // 브랜치 없음
+  expect(session()).toMatchObject({ remote: 'github.com/me/b', branch: null });
+  tick();
+  await ev('Stop', { remote: 'https://github.com/me/b.git', branch: 'feat/b' });
+  tick();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/b.git', branch: 'feat/b' });
+  const all = tasks();
+  expect(all).toHaveLength(2);
+  expect(all[0]).toMatchObject({ remote: 'github.com/me/a', branch: 'feat/a' });
+  expect(all[1]).toMatchObject({ remote: 'github.com/me/b', branch: 'feat/b', status: 'running' });
+});
+
+test('같은 저장소에서는 브랜치 정보가 없어도 이전 브랜치를 그대로 쓴다', async () => {
+  const { ev, tick, tasks } = setup();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/a.git', branch: 'feat/a' });
+  tick();
+  await ev('Stop', { remote: 'https://github.com/me/a.git' });
+  tick();
+  await ev('UserPromptSubmit', {});
+  expect(tasks()).toHaveLength(1);
+  expect(tasks()[0]).toMatchObject({ branch: 'feat/a', status: 'running' });
+});

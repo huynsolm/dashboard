@@ -57,8 +57,11 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
     } else if (at < session.last_event_at) {
       outOfOrder = true;
     } else {
-      db.prepare('update agent_sessions set remote = coalesce(?, remote), branch = coalesce(?, branch), last_event_at = ? where id = ?').run(remote, branch, at, session.id);
-      session = { ...session, remote: remote ?? session.remote, branch: branch ?? session.branch, last_event_at: at };
+      // 다른 저장소로 옮기면 이전 저장소의 브랜치는 버린다(새 브랜치를 모르면 null)
+      const repoChanged = !!remote && !!session.remote && remote !== session.remote;
+      const nextBranch = branch ?? (repoChanged ? null : session.branch);
+      db.prepare('update agent_sessions set remote = coalesce(?, remote), branch = ?, last_event_at = ? where id = ?').run(remote, nextBranch, at, session.id);
+      session = { ...session, remote: remote ?? session.remote, branch: nextBranch, last_event_at: at };
     }
 
     const latestTask = () =>

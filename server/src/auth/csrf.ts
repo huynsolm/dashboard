@@ -5,9 +5,10 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // 기기 토큰(Bearer)으로만 받는 API는 쿠키를 쓰지 않으므로 검사하지 않는다
 const TOKEN_ONLY = new Set(['/api/events']);
 
-function hostOf(value: string): string | null {
+function originOf(value: string): string | null {
   try {
-    return new URL(value).host.toLowerCase();
+    const o = new URL(value).origin; // 스킴·호스트·포트
+    return o === 'null' ? null : o.toLowerCase();
   } catch {
     return null;
   }
@@ -19,11 +20,12 @@ function fromOtherSite(req: FastifyRequest, publicUrl: string): boolean {
   if (site === 'same-site' || site === 'cross-site') return true;
   const origin = req.headers.origin;
   if (!origin) return false; // 브라우저 밖(명령줄 등) 요청. CSRF는 브라우저에서만 일어난다
-  const o = hostOf(origin);
+  const o = originOf(origin);
   const allowed = new Set<string>();
-  const own = req.headers.host ? hostOf(`http://${req.headers.host}`) : null;
+  // 이 서버 자신의 출처. 스킴은 nginx가 보낸 X-Forwarded-Proto(trustProxy)를 따른다
+  const own = req.host ? originOf(`${req.protocol}://${req.host}`) : null;
   if (own) allowed.add(own);
-  const pub = publicUrl ? hostOf(publicUrl) : null;
+  const pub = publicUrl ? originOf(publicUrl) : null;
   if (pub) allowed.add(pub);
   return !o || !allowed.has(o);
 }

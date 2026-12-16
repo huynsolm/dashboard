@@ -27,3 +27,12 @@ test('기기 토큰으로 보내는 /api/events는 Origin 검사를 하지 않�
   const r = await a.app.inject({ method: 'POST', url: '/api/events', headers: { origin: 'https://evil.example', authorization: 'Bearer nope' }, payload: {} });
   expect(r.statusCode).toBe(401);
 });
+
+test('주소가 같아도 http와 https가 다르면 다른 출처로 본다(Sec-Fetch-Site가 없는 브라우저)', async () => {
+  const a = authedApp();
+  const id = mkTask(a.db, { status: 'running' }).taskId;
+  const h = { host: 'ai.biny.cloud', 'x-forwarded-proto': 'https' };
+  expect((await post(a, `/api/tasks/${id}/archive`, { ...h, origin: 'http://ai.biny.cloud' })).statusCode).toBe(403);
+  expect((await post(a, `/api/tasks/${id}/archive`, { ...h, origin: 'https://ai.biny.cloud:8443' })).statusCode).toBe(403);
+  expect((await post(a, `/api/tasks/${id}/archive`, { ...h, origin: 'https://ai.biny.cloud' })).statusCode).toBe(200);
+});
