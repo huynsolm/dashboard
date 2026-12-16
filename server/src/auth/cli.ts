@@ -1,6 +1,7 @@
-// 서버 관리자 명령: 비밀번호 설정, 2단계 인증 (재)설정
+// 서버 관리자 명령: 비밀번호 설정, 2단계 인증 (재)설정, 업데이트 전 백업
 //   npm -w server run admin -- set-password
 //   npm -w server run admin -- setup-totp
+//   npm -w server run admin -- backup-now   (backups/before-update-*.db, 자동으로 지우지 않음)
 // 컨테이너 안에서는: docker compose exec app node dist/auth/cli.js set-password
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -8,6 +9,7 @@ import qrcode from 'qrcode-terminal';
 import { loadConfig } from '../config.js';
 import { openDb } from '../db/db.js';
 import { migrate } from '../db/migrate.js';
+import { sqliteBackup } from '../backup/sqliteBackup.js';
 import { hashPassword } from './password.js';
 import { setupTotp } from './totp.js';
 
@@ -44,6 +46,7 @@ function makePrompter() {
 
 async function main() {
   const cmd = process.argv[2];
+  process.umask(0o077); // 이 명령이 만드는 파일도 주인만 읽게
   const config = loadConfig(process.env);
   const db = openDb(join(config.dataDir, 'biny.db'));
   migrate(db);
@@ -74,7 +77,13 @@ async function main() {
     return;
   }
 
-  console.log('사용법: admin -- set-password | setup-totp');
+  if (cmd === 'backup-now') {
+    const file = await sqliteBackup(db, config.backupDir, new Date(), 14, 'before-update');
+    console.log(`백업했습니다: ${file}`);
+    return;
+  }
+
+  console.log('사용법: admin -- set-password | setup-totp | backup-now');
   process.exitCode = 1;
 }
 

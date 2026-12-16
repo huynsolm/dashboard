@@ -25,7 +25,6 @@ jobs:
 
   image:
     needs: test
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,16 +32,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # 1) 이미지를 만들어 이 러너에만 올린다
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/Dockerfile
+          load: true
+          tags: biny-ai:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # 2) 서버와 같은 조건(전용 UID, 읽기 전용, 256MB)으로 띄워 DB 생성·헬스 체크·비밀번호 해시가 되는지 본다
+      - name: Smoke test
+        run: |
+          sudo install -d -m 700 -o 10001 -g 10001 "$RUNNER_TEMP/data" "$RUNNER_TEMP/backups"
+          docker run -d --name smoke --user 10001:10001 --read-only --tmpfs /tmp --memory 256m \
+            -e NODE_OPTIONS=--max-old-space-size=160 -e COOKIE_SECURE=false \
+            -v "$RUNNER_TEMP/data:/data" -v "$RUNNER_TEMP/backups:/backups" -p 127.0.0.1:3080:3080 biny-ai:smoke
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3080/api/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3080/api/health | grep -q '"ok":true'
+          curl -fsS http://127.0.0.1:3080/ | grep -qi '<!doctype html'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/api/me)" = 401
+          printf 'smoke-password-1234\nsmoke-password-1234\n' | docker exec -i smoke node server/dist/auth/cli.js set-password
+          docker exec smoke node server/dist/auth/cli.js backup-now
+          sudo stat -c '%a %n' "$RUNNER_TEMP/data/biny.db" | grep -q '^600 '
+      - name: Smoke test logs
+        if: failure()
+        run: docker logs smoke || true
+      # 3) 통과하면 올린다(PR에서는 올리지 않음)
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
           push: true
+          cache-from: type=gha
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           tags: |

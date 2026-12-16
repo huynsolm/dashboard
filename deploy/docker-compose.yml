@@ -1,14 +1,15 @@
 # 서버에는 이 파일과 /opt/biny-ai/.env만 둔다. 이미지는 ghcr.io에서 받는다.
 services:
   biny-ai:
-    image: ghcr.io/huynsolm/biny-ai:${IMAGE_TAG:-latest}
+    image: ghcr.io/huynsolm/biny-ai:${IMAGE_TAG:?.env에 IMAGE_TAG(커밋 SHA)를 넣어 주세요}
     container_name: biny-ai
-    user: "1000:1000"
+    user: "10001:10001" # 서버의 기존 계정(보통 1000번)과 겹치지 않는 전용 번호
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${PORT:-3080}:3080" # 외부에 직접 열지 않는다. nginx만 접근
+      - "127.0.0.1:${HOST_PORT:-3080}:3080" # 외부에 직접 열지 않는다. nginx만 접근
     env_file: /opt/biny-ai/.env
     environment:
+      PORT: "3080" # 컨테이너 안 포트는 고정. 서버 쪽 포트를 바꾸려면 .env의 HOST_PORT
       NODE_OPTIONS: --max-old-space-size=160
     volumes:
       - /opt/biny-ai/data:/data

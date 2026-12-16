@@ -24,7 +24,7 @@ COPY --from=build /app/server/package.json server/
 COPY --from=build /app/server/node_modules server/node_modules
 COPY --from=build /app/server/dist server/dist
 COPY --from=build /app/web/dist web/dist
-# node 사용자 = UID 1000
-USER node
+# 서버의 기존 계정과 겹치지 않도록 전용 번호(10001)로 실행한다. 이미지 안 파일은 root 소유·읽기 전용.
+USER 10001:10001
 EXPOSE 3080
 CMD ["node", "server/dist/main.js"]

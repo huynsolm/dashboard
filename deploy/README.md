@@ -5,7 +5,7 @@
 
 | 새로 생기는 것 | 위치 |
 |---|---|
-| 컨테이너 `biny-ai` 1개 (비root UID 1000, 메모리 256MB, 127.0.0.1:3080) | Docker |
+| 컨테이너 `biny-ai` 1개 (비root 전용 UID 10001, 메모리 256MB, 127.0.0.1:3080) | Docker |
 | 데이터·백업·설정 | `/opt/biny-ai/` |
 | nginx 사이트 파일 1개 + 링크 | `/etc/nginx/sites-available/biny-ai`, `sites-enabled/biny-ai` |
 | 인증서 | `certbot --nginx -d ai.biny.cloud` (새 사이트 파일에만 적용) |
@@ -41,18 +41,32 @@ dig +short ai.biny.cloud
 
 ## 3. 폴더와 설정 파일
 
-컨테이너 안의 `node` 사용자(UID 1000)만 쓰므로 서버에 새 계정은 만들지 않는다.
-(서버에 UID 1000인 기존 계정이 있으면 `ls -l`에서 그 이름으로 보일 뿐 문제는 없다.)
+컨테이너는 전용 번호 UID 10001로 실행한다. 서버에 새 계정은 만들지 않는다.
+DB와 백업에는 로그인 정보(비밀번호 해시, 2단계 인증 비밀값)가 들어 있으므로 폴더는 그 번호만 읽게 한다.
+
+먼저 10001번을 쓰는 기존 계정이 없는지 확인한다. 아무것도 출력되지 않아야 한다(출력되면 멈추고 알려 주세요).
 
 ```bash
-sudo mkdir -p /opt/biny-ai/data /opt/biny-ai/backups && sudo chown -R 1000:1000 /opt/biny-ai/data /opt/biny-ai/backups
+getent passwd 10001; getent group 10001
 ```
+
+```bash
+sudo install -d -m 700 -o 10001 -g 10001 /opt/biny-ai/data /opt/biny-ai/backups
+```
+
+```bash
+sudo stat -c '%a %u:%g %n' /opt/biny-ai/data /opt/biny-ai/backups
+```
+
+기대값: 두 줄 모두 `700 10001:10001`. 앱은 새 파일을 `0600`(주인만 읽기)으로 만든다.
 
 저장소의 `deploy/docker-compose.yml`, `deploy/.env.example`을 서버로 복사한 뒤:
 
 ```bash
 sudo cp docker-compose.yml /opt/biny-ai/docker-compose.yml && sudo cp .env.example /opt/biny-ai/.env && sudo chmod 600 /opt/biny-ai/.env
 ```
+
+`/opt/biny-ai/.env`의 `IMAGE_TAG=`에 배포할 커밋 SHA(GitHub Actions에서 스모크 테스트까지 통과한 것)를 넣는다. 비어 있으면 compose가 실행을 거부한다.
 
 ## 4. 컨테이너 실행
 
@@ -66,7 +80,7 @@ cd /opt/biny-ai && sudo docker compose pull && sudo docker compose up -d
 sleep 10; curl -fsS http://127.0.0.1:3080/api/health; sudo docker inspect --format '{{.Config.User}} {{.HostConfig.Memory}} {{.State.Health.Status}}' biny-ai
 ```
 
-기대값: `{"ok":true}` 와 `1000:1000 268435456 healthy`
+기대값: `{"ok":true}` 와 `10001:10001 268435456 healthy`
 
 ## 5. nginx와 인증서
 
@@ -120,6 +134,8 @@ sudo diff <(awk '{print $1,$5}' /root/biny-ai-predeploy/ports-before.txt | sort 
 
 ## 8. 되돌리기
 
+전부 걷어내기:
+
 ```bash
 cd /opt/biny-ai && sudo docker compose down
 ```
@@ -132,14 +148,14 @@ sudo rm /etc/nginx/sites-enabled/biny-ai && sudo nginx -t && sudo systemctl relo
 
 ## 9. 복원
 
-자동 백업: 매일 03:00 KST, `/opt/biny-ai/backups/biny-YYYYMMDD-HHmm.db`, 14일 보관.
+자동 백업: 매일 03:00 KST, `/opt/biny-ai/backups/biny-YYYYMMDD-HHmmss.db`, 14일 보관(복원 전 백업 `pre-import-*.db`도 14일).
 
 ```bash
 cd /opt/biny-ai && sudo docker compose stop
 ```
 
 ```bash
-sudo cp /opt/biny-ai/backups/biny-<날짜>.db /opt/biny-ai/data/biny.db && sudo rm -f /opt/biny-ai/data/biny.db-wal /opt/biny-ai/data/biny.db-shm && sudo chown 1000:1000 /opt/biny-ai/data/biny.db
+sudo cp /opt/biny-ai/backups/biny-<날짜>.db /opt/biny-ai/data/biny.db && sudo rm -f /opt/biny-ai/data/biny.db-wal /opt/biny-ai/data/biny.db-shm && sudo chown 10001:10001 /opt/biny-ai/data/biny.db && sudo chmod 600 /opt/biny-ai/data/biny.db
 ```
 
 ```bash
@@ -150,10 +166,30 @@ cd /opt/biny-ai && sudo docker compose start
 
 ## 업데이트
 
-`main`에 병합되면 GitHub Actions가 테스트 후 새 이미지를 올린다. 서버에서:
+`main`에 병합되면 GitHub Actions가 테스트하고, 이미지를 실제로 띄워 확인(스모크 테스트)한 뒤 `ghcr.io/huynsolm/biny-ai:<커밋 SHA>`로 올린다.
+
+1. 지금 버전과 DB를 남긴다(되돌릴 때 쓴다).
+
+```bash
+grep IMAGE_TAG /opt/biny-ai/.env | sudo tee -a /root/biny-ai-predeploy/image-history.txt
+```
+
+```bash
+cd /opt/biny-ai && sudo docker compose exec biny-ai node server/dist/auth/cli.js backup-now
+```
+
+2. `/opt/biny-ai/.env`의 `IMAGE_TAG`를 새 커밋 SHA로 바꾸고:
 
 ```bash
 cd /opt/biny-ai && sudo docker compose pull && sudo docker compose up -d
 ```
 
-특정 버전으로 고정하려면 `.env`에 `IMAGE_TAG=<커밋 SHA>`를 넣는다.
+3. 4번의 확인 명령으로 `healthy`인지 본다.
+
+### 업데이트 되돌리기
+
+1. `.env`의 `IMAGE_TAG`를 `image-history.txt`의 직전 값으로 되돌린다.
+2. 새 버전이 DB 구조를 바꿨을 수 있으므로(새 마이그레이션) 업데이트 직전 백업으로 DB도 되돌린다: 9번의 `stop → cp → start` 순서에서 파일 이름만 `before-update-*.db`로 바꾼다.
+3. `sudo docker compose up -d` 후 4번의 확인 명령.
+
+`before-update-*.db`는 자동으로 지우지 않으므로, 확인이 끝나면 직접 지운다.
