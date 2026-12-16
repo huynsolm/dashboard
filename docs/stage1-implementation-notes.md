@@ -78,3 +78,13 @@ Each finding was checked against the code; every fix below has a test that faile
 - Ruling: CI builds once, smoke-tests that image (adds real login with TOTP, backup integrity, set -euo pipefail), pushes the same image by SHA only (no latest) — tested image could differ from the pushed one — none
 - Ruling: rollback = down → old IMAGE_TAG → pull → restore before-update → up -d — compose start reused the new container — none
 - Verified locally: rebuilt image, new smoke script passed; with the data dir not writable by 10001 the script fails (exit 1)
+
+## Review round 3 (Codex "fix then deploy", Antigravity "deploy ok", on 43f35da)
+
+- Ruling: TOTP last step lives in users.totp_last_step (migration 004 moves the old setting); accepted only when a conditional update (totp_last_step < step) changes one row — backups restored old state; read/verify/write was not atomic — none
+- Ruling: INTERNAL_SETTINGS (backup.last, legacy totp.last_step) are not exported and are kept on import — server state, not user data — none
+- Ruling: import is rehearsed on a scratch in-memory DB with the same migrations before the pre-import backup — constraint failures (duplicate slug) left a backup — import of a 20MB file briefly holds a second copy in memory
+- Ruling: Vite proxy uses the object form with changeOrigin false plus X-Forwarded-Host/Proto; nginx overwrites X-Forwarded-Host — string shorthand sets changeOrigin true, so dev logins got 403 — none
+- Ruling: pruning ignores ENOENT — cross-process race (cron backup vs backup-now) — not reproducible in one process, so no test
+- CI smoke also checks foreign_key_check and that applied migrations equal the image's migration files
+- Verified: devProxy test fails (403) with the old shorthand config and passes now; rebuilt image passes the smoke script

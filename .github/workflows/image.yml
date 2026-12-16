@@ -70,7 +70,7 @@ jobs:
           # 백업 파일이 실제로 만들어지고 온전한지
           file=$(docker exec smoke node server/dist/auth/cli.js backup-now | sed -n 's/^백업했습니다: //p')
           test -n "$file"
-          docker exec smoke node -e "const D = require('better-sqlite3'); const d = new D(process.argv[1], { readonly: true }); if (d.pragma('integrity_check', { simple: true }) !== 'ok' || d.prepare('select count(*) c from users').get().c !== 1) process.exit(1); console.log('backup ok')" "$file"
+          docker exec smoke node -e "const D = require('better-sqlite3'); const d = new D(process.argv[1], { readonly: true }); if (d.pragma('integrity_check', { simple: true }) !== 'ok' || d.pragma('foreign_key_check').length || d.prepare('select count(*) c from schema_migrations').get().c !== require('fs').readdirSync('server/dist/db/migrations').filter((f) => f.endsWith('.sql')).length || d.prepare('select count(*) c from users').get().c !== 1) process.exit(1); console.log('backup ok')" "$file"
           sudo stat -c '%a' "$RUNNER_TEMP/data/biny.db" | grep -qx 600
           sudo stat -c '%a' "$RUNNER_TEMP/backups/$(basename "$file")" | grep -qx 600
       - name: Smoke test logs
