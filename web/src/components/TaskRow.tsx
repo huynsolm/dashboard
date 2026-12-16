@@ -1,3 +1,4 @@
+import { recordOpen } from '../api';
 import { relTime, SOURCE_LABEL } from '../labels';
 import { onInternalClick } from '../router';
 import type { TaskView } from '../types';
@@ -6,8 +7,15 @@ import { LinkButtons } from './LinkButtons';
 import { StatusBadge } from './StatusBadge';
 
 export function TaskRow({ task, showResume = false, showProject }: { task: TaskView; showResume?: boolean; showProject?: string | null }) {
+  const primary = task.primaryUrl ? task.links.find((l) => l.url === task.primaryUrl) : undefined;
   const title = task.primaryUrl ? (
-    <a href={task.primaryUrl} target="_blank" rel="noopener noreferrer" className="task-title">
+    <a
+      href={task.primaryUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="task-title"
+      onClick={() => primary && recordOpen(primary.kind, primary.id)}
+    >
       {task.title}
     </a>
   ) : (

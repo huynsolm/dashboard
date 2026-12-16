@@ -59,7 +59,20 @@ export function TaskDetail({ id }: { id: number }) {
           {t.toolName} · {SOURCE_LABEL[t.source]} {t.deviceName ? `· ${t.deviceName}` : ''} {t.branch ? `· ${t.branch}` : ''}
         </span>
       </div>
-      <input className="title-input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} aria-label="업무 제목" />
+      <form
+        className="row title-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (title.trim() && title.trim() !== t.title) act(() => patch(`/api/tasks/${id}`, { title: title.trim() }), '제목을 저장했습니다');
+        }}
+      >
+        <input className="title-input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} aria-label="업무 제목" />
+        {title.trim() && title.trim() !== t.title && (
+          <button type="submit" className="btn small">
+            제목 저장
+          </button>
+        )}
+      </form>
       {t.conflict && <div className="conflict">⇄ 충돌 주의: 다른 AI가 같은 브랜치에서 작업 중입니다</div>}
 
       <div className="row wrap">

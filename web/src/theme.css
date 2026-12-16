@@ -119,6 +119,8 @@ input[type='checkbox'] { width: auto; }
 label.check { display: inline-flex; gap: 0.3rem; align-items: center; }
 fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .title-input { font-size: 1.25rem; font-weight: 600; width: 100%; margin: 0.4rem 0; }
+.title-row { flex-wrap: nowrap; }
+.title-row .title-input { flex: 1; min-width: 0; }
 
 .badge { display: inline-flex; gap: 0.2rem; align-items: center; font-size: 0.78rem; padding: 0.05rem 0.45rem; border-radius: 999px; background: var(--chip); color: var(--muted); white-space: nowrap; }
 .badge.st-approval { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
@@ -178,4 +180,10 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; d
   .menu a { flex-direction: column; gap: 0; font-size: 0.75rem; padding: 0.25rem 0.5rem; }
   .menu .icon { font-size: 1.15rem; }
   .card { padding: 0.75rem; }
+}
+
+/* 무소식·완료 확인 필요 업무는 흐리게 */
+.st-row-stale,
+.st-row-unconfirmed {
+  opacity: 0.68;
 }
