@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { del, get, patch, post } from '../api';
 import { CopyButton } from '../components/CopyButton';
+import { importSizeProblem } from '../backupLimit';
 import { fullTime } from '../labels';
 import type { Device, Settings as S, SystemStatus } from '../types';
 
@@ -77,13 +78,15 @@ function Devices() {
 }
 
 function Backup() {
-  const [status, setStatus] = useState<{ last: { at: string; ok: boolean; file?: string; error?: string } | null; files: { name: string; size: number }[] } | null>(null);
+  const [status, setStatus] = useState<{ last: { at: string; ok: boolean; file?: string; error?: string } | null; files: { name: string; size: number }[]; importLimitBytes?: number } | null>(null);
   const [msg, setMsg] = useState('');
   const load = () => get<NonNullable<typeof status>>('/api/backup/status').then(setStatus);
   useEffect(() => {
     load();
   }, []);
   const importFile = async (file: File) => {
+    const tooBig = importSizeProblem(file.size, status?.importLimitBytes);
+    if (tooBig) return setMsg(tooBig);
     if (!confirm('지금 데이터를 백업 파일 내용으로 바꿉니다. 바꾸기 전 상태는 서버에 자동 저장됩니다. 계속할까요?')) return;
     try {
       const body = JSON.parse(await file.text());
@@ -115,7 +118,10 @@ function Backup() {
             }} />
         </label>
       </div>
-      <p className="muted small">내보내기에는 비밀번호·2단계 인증·기기 토큰이 들어가지 않습니다.</p>
+      <p className="muted small">
+        내보내기에는 비밀번호·2단계 인증·기기 토큰이 들어가지 않습니다.
+        {status?.importLimitBytes ? ` 불러오기는 ${Math.round(status.importLimitBytes / 1048576)}MB까지이며, 더 크면 서버의 SQLite 백업으로 복원합니다.` : ''}
+      </p>
       {msg && <p className="notice">{msg}</p>}
     </section>
   );

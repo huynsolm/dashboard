@@ -5,7 +5,10 @@ import type { Database } from 'better-sqlite3';
 import { getSetting } from '../settings.js';
 import { kstDate } from '../time.js';
 import { exportJson } from './exportJson.js';
-import { importJson } from './importJson.js';
+import { IMPORT_BUSY, importGate, importJson } from './importJson.js';
+
+/** 백업 JSON 최대 크기. 256MB 컨테이너에서 연속으로 불러와도 여유가 남는 값으로 잰다(scripts/import-memory-check.sh). nginx client_max_body_size와 맞춘다. */
+export const IMPORT_BODY_LIMIT = 10 * 1024 * 1024;
 
 export function registerBackupRoutes(app: FastifyInstance, db: Database, backupDir: string, now: () => Date): void {
   app.get('/api/backup/export', async (_req, reply) => {
@@ -14,7 +17,21 @@ export function registerBackupRoutes(app: FastifyInstance, db: Database, backupD
     return exportJson(db, t);
   });
 
-  app.post('/api/backup/import', { bodyLimit: 20 * 1024 * 1024 }, async (req) => {
+  // 불러오기는 한 번에 하나만. 큰 본문을 읽기(메모리에 올리기) 전에 자리를 잡고, 응답이 끝나거나 요청이 끊기면 푼다.
+  // 로그인 확인(앱 전체 onRequest)이 먼저 돈다. 자리를 잡은 요청만 푼다.
+  const holds = new WeakSet<object>();
+  const release = (req: object) => {
+    if (holds.delete(req)) importGate.release();
+  };
+  app.post('/api/backup/import', {
+    bodyLimit: IMPORT_BODY_LIMIT,
+    onRequest: async (req, reply) => {
+      if (!importGate.acquire()) return reply.code(409).send({ error: IMPORT_BUSY });
+      holds.add(req);
+    },
+    onResponse: async (req) => release(req),
+    onRequestAbort: async (req) => release(req),
+  }, async (req) => {
     const r = await importJson(db, req.body, backupDir, now());
     return {
       devicesRevoked: r.devicesRevoked,
@@ -34,6 +51,6 @@ export function registerBackupRoutes(app: FastifyInstance, db: Database, backupD
     } catch {
       files = [];
     }
-    return { last: JSON.parse(getSetting(db, 'backup.last', 'null')), files };
+    return { last: JSON.parse(getSetting(db, 'backup.last', 'null')), files, importLimitBytes: IMPORT_BODY_LIMIT };
   });
 }

@@ -243,3 +243,86 @@ test('불러오기를 동시에 두 번 하면 뒤 요청은 거부한다', asyn
   expect(rejected.reason.status ?? rejected.reason.statusCode).toBe(409);
   await expect(importJson(db, file, dir, NOW)).resolves.toBeTruthy(); // 끝나면 다시 할 수 있다
 });
+
+test('불러오기: 칸 값이 문자열·숫자·null이 아니거나 행이 객체가 아니면 전체를 취소한다', async () => {
+  const cases: [string, (d: Record<string, unknown[]>) => void][] = [
+    ['칸이 객체', (d) => ((d.projects[0] as Record<string, unknown>).name = { x: 1 })],
+    ['칸이 참/거짓', (d) => ((d.projects[0] as Record<string, unknown>).pinned = true)],
+    ['칸이 배열', (d) => ((d.projects[0] as Record<string, unknown>).description = ['a'])],
+    ['행이 문자열', (d) => (d.todos[0] = 'x')],
+    ['행이 null', (d) => (d.todos[0] = null)],
+    ['행이 배열', (d) => (d.todos[0] = [1, 2])],
+    ['표가 배열이 아님', (d) => ((d as Record<string, unknown>).task_tags = {})],
+  ];
+  for (const [name, mutate] of cases) {
+    const { db } = filledDb();
+    const dir = tmpDir();
+    const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+    mutate(file.data);
+    const err = await importJson(db, file, dir, NOW).then(() => null, (e) => e);
+    expect(err?.status ?? err?.statusCode, name).toBe(400);
+    expect(count(db, 'projects'), name).toBe(1);
+    expect(readdirSync(dir), name).toEqual([]); // 백업 파일도 남기지 않는다
+  }
+});
+
+test('불러오기는 받은 행을 한 벌 더 복사하지 않고 그 자리에서 정리한다(메모리)', async () => {
+  const { db } = filledDb();
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  const device = file.data.devices[0];
+  await importJson(db, file, tmpDir(), NOW);
+  expect(device.token_hash).toBe('revoked:1'); // 받은 객체 그대로 정리했다 = 사본이 없다
+});
+
+test('불러오기: 같은 표에서 칸 순서만 다른 행은 SQL 문 하나를 같이 쓴다', async () => {
+  const { db } = filledDb();
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  const perms = (a: string[]): string[][] => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+  file.data.link_opens = perms(['id', 'link_kind', 'link_id', 'opened_at']).map((keys, i) => {
+    const row: Record<string, unknown> = { id: i + 1, link_kind: 'task', link_id: 1, opened_at: `t${i}` };
+    return Object.fromEntries(keys.map((k) => [k, row[k]]));
+  });
+  const orig = db.prepare.bind(db);
+  const inserts = new Set<string>();
+  (db as unknown as { prepare: typeof db.prepare }).prepare = ((sql: string) => {
+    if (sql.startsWith('insert into link_opens')) inserts.add(sql);
+    return orig(sql);
+  }) as typeof db.prepare;
+  await importJson(db, file, tmpDir(), NOW);
+  expect(count(db, 'link_opens')).toBe(24);
+  expect(db.prepare("select id, opened_at from link_opens where id = 7").get()).toEqual({ id: 7, opened_at: 't6' });
+  expect(inserts.size).toBe(1);
+});
+
+test('불러오기 요청이 진행 중이면 다음 요청은 본문을 읽기 전에 409로 거절한다', async () => {
+  const { app, call, cookie } = authedApp({ now: () => NOW });
+  await call('POST', '/api/projects', { name: 'p' });
+  const file = (await call('GET', '/api/backup/export')).json();
+  const first = call('POST', '/api/backup/import', file);
+  // 본문을 읽었다면 깨진 JSON이라 400이 나야 한다. 409면 읽기 전에 거절한 것.
+  const second = app.inject({ method: 'POST', url: '/api/backup/import', headers: { cookie, 'content-type': 'application/json' }, payload: '{깨진' });
+  const [a, b] = await Promise.all([first, second]);
+  expect(a.statusCode).toBe(200);
+  expect(b.statusCode).toBe(409);
+  expect((await call('POST', '/api/backup/import', file)).statusCode).toBe(200); // 끝나면 다시 된다
+  const bad = await app.inject({ method: 'POST', url: '/api/backup/import', headers: { cookie, 'content-type': 'application/json' }, payload: '{깨진' });
+  expect(bad.statusCode).toBe(400); // 실패한 요청도 잠금을 풀었다
+  expect((await call('POST', '/api/backup/import', file)).statusCode).toBe(200);
+});
+
+test('불러오기 한도는 10MB: 상태 API가 알려 주고, 넘는 본문은 413', async () => {
+  const { app, call, cookie } = authedApp({ now: () => NOW });
+  expect((await call('GET', '/api/backup/status')).json().importLimitBytes).toBe(10 * 1024 * 1024);
+  const big = `{"version":1,"pad":"${'x'.repeat(10 * 1024 * 1024)}"}`;
+  const r = await app.inject({ method: 'POST', url: '/api/backup/import', headers: { cookie, 'content-type': 'application/json' }, payload: big });
+  expect(r.statusCode).toBe(413);
+  expect((await call('POST', '/api/backup/import', (await call('GET', '/api/backup/export')).json())).statusCode).toBe(200); // 413 뒤에도 잠금이 풀린다
+});
+
+test('nginx 업로드 한도와 서버 불러오기 한도가 같다', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { IMPORT_BODY_LIMIT } = await import('../src/backup/routes.js');
+  const conf = readFileSync(new URL('../../deploy/nginx/biny-ai.conf', import.meta.url), 'utf8');
+  const m = conf.match(/client_max_body_size\s+(\d+)m;/);
+  expect(Number(m?.[1]) * 1024 * 1024).toBe(IMPORT_BODY_LIMIT);
+});

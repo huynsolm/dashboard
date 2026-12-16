@@ -94,3 +94,12 @@ Each finding was checked against the code; every fix below has a test that faile
 - Ruling: applyRows caches one prepared insert per table+column set; rows are sanitized in place; the scratch in-memory DB rehearsal is removed and replaced by "pre-import backup → one transaction → delete that backup if the transaction fails" — per-row prepare grew native memory; rehearsal doubled it; real 256MB container OOM-killed at 6MB/60k rows — a crash mid-import leaves the pre-import backup (wanted)
 - Ruling: one import at a time (409) — memory and lock safety — none
 - Measured in a real container (256m, swap off, heap 160): 20MB/220k link_opens peak 179MB, 19MB/80k events peak 171MB, idle ~43MB; old image OOM-killed at 6MB and 20MB. 20MB upload limit kept
+
+## Final follow-up review (Codex R5 "fix then deploy", Antigravity "deploy ok")
+
+- Ruling: JSON import limit lowered from 20MB to 10MB (server `IMPORT_BODY_LIMIT`, nginx `client_max_body_size 10m`, UI pre-check + note) — same-container repeated imports at 20MB reach 280–291MiB server max RSS (V8 keeps the first run's garbage until the 160MiB heap fills); at 10MB, 5 runs peak at 206–211MiB — larger restores use the SQLite backups (deploy README "복원"); memory limit and heap unchanged
+- Ruling: rows are validated by hand (`checkRow`) instead of `z.record` — zod copied every row — none
+- Ruling: route-level `onRequest` gate before body parsing (409), released on response or abort; the inner `importing` lock stays — a second 10MB body would otherwise be parsed before rejection — none
+- Ruling: statement cache key uses sorted column names; failure to delete the pre-import backup no longer masks the original 400 (Antigravity) — none
+- Deferred: keep the pre-import backup on storage/SQLite system errors (Codex R5-05) to stage 2
+- `scripts/import-memory-check.sh` now repeats imports in one container, fails on any of HTTP/OOM/restart/row count/peak (>224MiB)/size, uses compact JSON with distinct timestamps, and detects cgroup v1/v2

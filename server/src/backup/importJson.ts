@@ -9,13 +9,21 @@ import { seedTools } from '../tools/seed.js';
 import { IMPORT_ORDER, INTERNAL_SETTINGS, type TableName } from './exportJson.js';
 import { sqliteBackup } from './sqliteBackup.js';
 
-const Cell = z.union([z.string(), z.number(), z.null()]);
-const Row = z.record(z.string(), Cell);
+// 겉 구조만 zod로 본다. 행은 z.unknown()이라 복사되지 않고(받은 객체 그대로) 아래 checkRow에서 하나씩 검사한다.
+// 행까지 zod로 검사하면 20MB 파일의 모든 행이 한 벌 더 만들어져 메모리가 그만큼 늘어난다.
 const BackupSchema = z.object({
   version: z.literal(1),
   exportedAt: z.string().optional(),
-  data: z.object(Object.fromEntries(IMPORT_ORDER.map((t) => [t, z.array(Row)])) as Record<TableName, z.ZodArray<typeof Row>>),
+  data: z.object(Object.fromEntries(IMPORT_ORDER.map((t) => [t, z.array(z.unknown())])) as Record<TableName, z.ZodArray<z.ZodUnknown>>),
 });
+
+/** 행은 객체, 칸 값은 문자열·숫자·null만 받는다. */
+function checkRow(t: TableName, row: unknown): asserts row is Record<string, unknown> {
+  if (typeof row !== 'object' || row === null || Array.isArray(row)) throw new Error(`${t}: 행 형식이 올바르지 않습니다`);
+  for (const [k, v] of Object.entries(row)) {
+    if (v !== null && typeof v !== 'string' && typeof v !== 'number') throw new Error(`${t}.${k}: 값 형식이 올바르지 않습니다`);
+  }
+}
 
 // 주소 칸: 화면이 <a href>로 쓰므로 http(s)만 받는다
 const URL_COLUMNS: Partial<Record<TableName, { col: string; nullable: boolean }[]>> = {
@@ -87,7 +95,7 @@ function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>
       for (const t of IMPORT_ORDER) {
         const allowed = new Set((db.prepare(`pragma table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
         for (const row of rows[t]) {
-          const cols = Object.keys(row).filter((c) => allowed.has(c));
+          const cols = Object.keys(row).filter((c) => allowed.has(c)).sort(); // 칸 순서가 달라도 같은 SQL 문을 쓴다
           if (!cols.length) throw new Error(`빈 행: ${t}`);
           insertFor(t, cols).run(...cols.map((c) => row[c]));
         }
@@ -103,19 +111,33 @@ function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>
 
 let importing = false; // 한 번에 하나만(메모리와 DB 잠금)
 
+/** HTTP 경로용: 요청 본문을 읽기 전에 자리를 잡는다. 이미 진행 중이면 false. 끝나면 반드시 release를 부른다. */
+let gateHeld = false;
+export const importGate = {
+  acquire(): boolean {
+    if (gateHeld) return false;
+    gateHeld = true;
+    return true;
+  },
+  release(): void {
+    gateHeld = false;
+  },
+};
+export const IMPORT_BUSY = '다른 백업 불러오기가 진행 중입니다. 끝난 뒤 다시 시도하세요.';
+
 export async function importJson(db: Database, file: unknown, backupDir: string, now: Date): Promise<{ preImportBackup: string; devicesRevoked: number }> {
-  if (importing) throw new HttpError(409, '다른 백업 불러오기가 진행 중입니다. 끝난 뒤 다시 시도하세요.');
+  if (importing) throw new HttpError(409, IMPORT_BUSY);
   importing = true;
   try {
     const parsed = BackupSchema.safeParse(file);
     if (!parsed.success) throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다');
-    const rows = parsed.data.data as Record<TableName, Record<string, unknown>[]>; // 검사를 거친 사본이라 제자리에서 정리한다
+    const rows = parsed.data.data as Record<TableName, Record<string, unknown>[]>; // 받은 행 객체 그대로다. 제자리에서 검사·정리한다
 
     // 1) 모든 행의 값을 먼저 검사·정리한다. 틀린 값이 있으면 DB도 백업 폴더도 건드리지 않는다.
     try {
-      rows.settings = rows.settings.filter((r) => !INTERNAL_SETTINGS.has(String(r.key)));
       for (const t of IMPORT_ORDER) {
         for (const row of rows[t]) {
+          checkRow(t, row);
           if (t === 'devices') {
             // 보안: 복원된 기기 토큰은 모두 폐기. 기기는 다시 등록해야 한다.
             row.token_hash = `revoked:${row.id}`;
@@ -124,6 +146,7 @@ export async function importJson(db: Database, file: unknown, backupDir: string,
           sanitizeRow(t, row);
         }
       }
+      rows.settings = rows.settings.filter((r) => !INTERNAL_SETTINGS.has(String(r.key)));
     } catch (e) {
       throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
     }
@@ -134,7 +157,11 @@ export async function importJson(db: Database, file: unknown, backupDir: string,
     try {
       applyRows(db, rows);
     } catch (e) {
-      rmSync(preImportBackup, { force: true });
+      try {
+        rmSync(preImportBackup, { force: true });
+      } catch {
+        // 지우지 못해도 원래 오류(400)를 그대로 알린다. 남은 파일은 14일 정리에서 지워진다.
+      }
       throw e;
     }
     return { preImportBackup, devicesRevoked: rows.devices.length };
