@@ -57,7 +57,11 @@ function recentLinks(db: Database): LinkView[] {
 export function getBoard(db: Database, now: Date, opts: { all?: boolean } = {}): Board {
   const hours = staleHours(db);
   const conflicts = conflictingTaskIds(db, now, hours);
-  const views = (db.prepare(`${TASK_SELECT} order by t.last_event_at desc`).all() as TaskRow[]).map((r) => ({
+  // 화면에 안 나오는 업무(보관·7일 지난 완료/중단)는 처음부터 읽지 않는다. 이력이 쌓여도 홈이 느려지지 않게.
+  const cutoff = new Date(now.getTime() - WEEK_MS).toISOString();
+  const where = opts.all ? '' : "where t.archived = 0 and (t.status not in ('done', 'canceled') or coalesce(t.completed_at, t.last_event_at) >= ?)";
+  const stmt = db.prepare(`${TASK_SELECT} ${where} order by t.last_event_at desc`);
+  const views = ((opts.all ? stmt.all() : stmt.all(cutoff)) as TaskRow[]).map((r) => ({
     view: toTaskView(db, r, now, hours, conflicts),
     row: r,
   }));

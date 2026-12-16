@@ -43,6 +43,8 @@ jobs:
           context: .
           file: deploy/Dockerfile
           push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
           tags: |
             ghcr.io/huynsolm/biny-ai:${{ github.sha }}
             ghcr.io/huynsolm/biny-ai:latest
