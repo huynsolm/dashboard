@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Database } from 'better-sqlite3';
+import { seedTools } from '../tools/seed.js';
 
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
 
@@ -20,4 +21,5 @@ export function migrate(db: Database): void {
       db.prepare('insert into schema_migrations(version, applied_at) values(?, ?)').run(version, new Date().toISOString());
     })();
   }
+  seedTools(db);
 }
