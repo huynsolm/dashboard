@@ -217,3 +217,29 @@ test('불러오기는 서버의 마지막 백업 기록(backup.last)을 그대�
   await importJson(db, file, dir, NOW);
   expect(getSetting(db, 'backup.last', '')).toBe(before);
 });
+
+test('불러오기는 SQL 문을 행마다가 아니라 테이블·컬럼 구성마다 한 번만 준비한다(메모리)', async () => {
+  const { db } = filledDb();
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  for (let i = 0; i < 3000; i++) file.data.link_opens.push({ id: 100 + i, link_kind: 'project', link_id: 1, opened_at: NOW.toISOString() });
+  const orig = db.prepare.bind(db);
+  let prepares = 0;
+  (db as unknown as { prepare: typeof db.prepare }).prepare = ((sql: string) => {
+    prepares++;
+    return orig(sql);
+  }) as typeof db.prepare;
+  await importJson(db, file, tmpDir(), NOW);
+  expect(count(db, 'link_opens')).toBe(3001);
+  expect(prepares).toBeLessThan(200);
+});
+
+test('불러오기를 동시에 두 번 하면 뒤 요청은 거부한다', async () => {
+  const { db } = filledDb();
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  const dir = tmpDir();
+  const results = await Promise.allSettled([importJson(db, file, dir, NOW), importJson(db, file, dir, NOW)]);
+  expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+  const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+  expect(rejected.reason.status ?? rejected.reason.statusCode).toBe(409);
+  await expect(importJson(db, file, dir, NOW)).resolves.toBeTruthy(); // 끝나면 다시 할 수 있다
+});

@@ -88,3 +88,9 @@ Each finding was checked against the code; every fix below has a test that faile
 - Ruling: pruning ignores ENOENT — cross-process race (cron backup vs backup-now) — not reproducible in one process, so no test
 - CI smoke also checks foreign_key_check and that applied migrations equal the image's migration files
 - Verified: devProxy test fails (403) with the old shorthand config and passes now; rebuilt image passes the smoke script
+
+## Final review (Codex R4-01 "fix then deploy", Antigravity "deploy ok")
+
+- Ruling: applyRows caches one prepared insert per table+column set; rows are sanitized in place; the scratch in-memory DB rehearsal is removed and replaced by "pre-import backup → one transaction → delete that backup if the transaction fails" — per-row prepare grew native memory; rehearsal doubled it; real 256MB container OOM-killed at 6MB/60k rows — a crash mid-import leaves the pre-import backup (wanted)
+- Ruling: one import at a time (409) — memory and lock safety — none
+- Measured in a real container (256m, swap off, heap 160): 20MB/220k link_opens peak 179MB, 19MB/80k events peak 171MB, idle ~43MB; old image OOM-killed at 6MB and 20MB. 20MB upload limit kept

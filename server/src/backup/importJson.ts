@@ -1,12 +1,11 @@
-import type { Database } from 'better-sqlite3';
+import { rmSync } from 'node:fs';
+import type { Database, Statement } from 'better-sqlite3';
 import { z } from 'zod';
 import { HttpError } from '../http.js';
 import { HttpUrlSchema } from '../links.js';
 import { normalizeRemote } from '../projects/remote.js';
 import { resumeCommandFor } from '../tasks/resume.js';
 import { seedTools } from '../tools/seed.js';
-import { openDb } from '../db/db.js';
-import { migrate } from '../db/migrate.js';
 import { IMPORT_ORDER, INTERNAL_SETTINGS, type TableName } from './exportJson.js';
 import { sqliteBackup } from './sqliteBackup.js';
 
@@ -67,8 +66,18 @@ const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(',
 
 /** 한 트랜잭션으로 지우고 넣는다. 서버 내부 설정은 지우지 않는다. 실패하면 400(롤백). */
 function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>[]>): void {
-  const columnsOf = (t: TableName) => new Set((db.prepare(`pragma table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
   const internal = [...INTERNAL_SETTINGS];
+  // SQL 문은 테이블·컬럼 구성마다 한 번만 준비한다. 행마다 prepare하면 네이티브 메모리가 행 수만큼 쌓인다.
+  const statements = new Map<string, Statement>();
+  const insertFor = (t: TableName, cols: string[]) => {
+    const key = `${t}|${cols.join(',')}`;
+    let st = statements.get(key);
+    if (!st) {
+      st = db.prepare(`insert into ${t}(${cols.join(', ')}) values(${placeholders(cols.length)})`);
+      statements.set(key, st);
+    }
+    return st;
+  };
   try {
     db.transaction(() => {
       for (const t of [...IMPORT_ORDER].reverse()) {
@@ -76,11 +85,11 @@ function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>
         else db.prepare(`delete from ${t}`).run();
       }
       for (const t of IMPORT_ORDER) {
-        const allowed = columnsOf(t);
+        const allowed = new Set((db.prepare(`pragma table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
         for (const row of rows[t]) {
           const cols = Object.keys(row).filter((c) => allowed.has(c));
           if (!cols.length) throw new Error(`빈 행: ${t}`);
-          db.prepare(`insert into ${t}(${cols.join(', ')}) values(${placeholders(cols.length)})`).run(...cols.map((c) => row[c]));
+          insertFor(t, cols).run(...cols.map((c) => row[c]));
         }
       }
       const fk = db.pragma('foreign_key_check') as unknown[];
@@ -92,42 +101,44 @@ function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>
   }
 }
 
+let importing = false; // 한 번에 하나만(메모리와 DB 잠금)
+
 export async function importJson(db: Database, file: unknown, backupDir: string, now: Date): Promise<{ preImportBackup: string; devicesRevoked: number }> {
-  const parsed = BackupSchema.safeParse(file);
-  if (!parsed.success) throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다');
-  const { data } = parsed.data;
-
-  // 1) 모든 행을 메모리에서 먼저 검사·정리한다. 틀린 파일이면 DB도 백업 폴더도 건드리지 않는다.
-  const rows = {} as Record<TableName, Record<string, unknown>[]>;
+  if (importing) throw new HttpError(409, '다른 백업 불러오기가 진행 중입니다. 끝난 뒤 다시 시도하세요.');
+  importing = true;
   try {
-    for (const t of IMPORT_ORDER) {
-      const src = t === 'settings' ? data[t].filter((r) => !INTERNAL_SETTINGS.has(String(r.key))) : data[t];
-      rows[t] = src.map((raw) => {
-        const row: Record<string, unknown> = { ...raw };
-        if (t === 'devices') {
-          // 보안: 복원된 기기 토큰은 모두 폐기. 기기는 다시 등록해야 한다.
-          row.token_hash = `revoked:${row.id}`;
-          row.revoked_at = now.toISOString();
+    const parsed = BackupSchema.safeParse(file);
+    if (!parsed.success) throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다');
+    const rows = parsed.data.data as Record<TableName, Record<string, unknown>[]>; // 검사를 거친 사본이라 제자리에서 정리한다
+
+    // 1) 모든 행의 값을 먼저 검사·정리한다. 틀린 값이 있으면 DB도 백업 폴더도 건드리지 않는다.
+    try {
+      rows.settings = rows.settings.filter((r) => !INTERNAL_SETTINGS.has(String(r.key)));
+      for (const t of IMPORT_ORDER) {
+        for (const row of rows[t]) {
+          if (t === 'devices') {
+            // 보안: 복원된 기기 토큰은 모두 폐기. 기기는 다시 등록해야 한다.
+            row.token_hash = `revoked:${row.id}`;
+            row.revoked_at = now.toISOString();
+          }
+          sanitizeRow(t, row);
         }
-        sanitizeRow(t, row);
-        return row;
-      });
+      }
+    } catch (e) {
+      throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
     }
-  } catch (e) {
-    throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
-  }
 
-  // 2) 같은 스키마의 빈 메모리 DB에 먼저 넣어 본다(중복·참조 관계 등 DB 제약조건 검사). 실패하면 백업 파일도 만들지 않는다.
-  const scratch = openDb(':memory:');
-  try {
-    migrate(scratch);
-    applyRows(scratch, rows);
+    // 2) 바꾸기 전 현재 DB를 통째로 남기고 한 트랜잭션으로 넣는다.
+    //    DB 제약조건(중복·참조 관계)에 걸리면 롤백되어 DB가 그대로이므로, 방금 만든 복원 전 백업도 지운다.
+    const preImportBackup = await sqliteBackup(db, backupDir, now, 14, 'pre-import');
+    try {
+      applyRows(db, rows);
+    } catch (e) {
+      rmSync(preImportBackup, { force: true });
+      throw e;
+    }
+    return { preImportBackup, devicesRevoked: rows.devices.length };
   } finally {
-    scratch.close();
+    importing = false;
   }
-
-  // 3) 바꾸기 전 현재 DB를 통째로 남기고 실제로 넣는다
-  const preImportBackup = await sqliteBackup(db, backupDir, now, 14, 'pre-import');
-  applyRows(db, rows);
-  return { preImportBackup, devicesRevoked: data.devices.length };
 }
