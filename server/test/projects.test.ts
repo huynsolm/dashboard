@@ -152,3 +152,14 @@ test('다른 프로젝트의 링크 ID를 보내면 새 링크로 만든다', as
   expect((await call('GET', `/api/projects/${a}`)).json().links[0]).toMatchObject({ id: aLink.id, url: 'https://a.example' });
   expect((await call('GET', `/api/projects/${b}`)).json().links[0].id).not.toBe(aLink.id);
 });
+
+test('링크 주소를 바꾸면 예전 주소의 열람 기록은 지운다(이름·순서만 바꾸면 유지)', async () => {
+  const { call } = authedApp();
+  const id = await makeProject(call, { name: 'p', links: [{ type: 'doc', label: 'a', url: 'https://a.example' }] });
+  const l = (await call('GET', `/api/projects/${id}`)).json().links[0];
+  await call('POST', '/api/link-opens', { kind: 'project', id: l.id });
+  await call('PATCH', `/api/projects/${id}`, { links: [{ id: l.id, type: 'doc', label: '이름만 변경', url: 'https://a.example', pinned: true }] });
+  expect((await call('GET', '/api/board')).json().recentLinks.map((x: { url: string }) => x.url)).toEqual(['https://a.example']);
+  await call('PATCH', `/api/projects/${id}`, { links: [{ id: l.id, type: 'doc', label: 'b', url: 'https://b.example' }] });
+  expect((await call('GET', '/api/board')).json().recentLinks).toEqual([]);
+});

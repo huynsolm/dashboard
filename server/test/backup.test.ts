@@ -176,3 +176,22 @@ test('복원 전 백업도 14일이 지나면 정리한다', async () => {
   expect(readdirSync(dir)).not.toContain('pre-import-20261201-0300.db');
   expect(readdirSync(dir)).toContain('pre-import-20261203-030000.db');
 });
+
+test('같은 시각에 백업을 동시에 요청해도 파일이 각각 만들어진다', async () => {
+  const db = memDb();
+  const dir = tmpDir();
+  const files = await Promise.all([1, 2, 3].map(() => sqliteBackup(db, dir, NOW, 14, 'pre-import')));
+  expect(new Set(files).size).toBe(3);
+  expect(readdirSync(dir).filter((f) => f.startsWith('pre-import-'))).toHaveLength(3);
+  const Database = (await import('better-sqlite3')).default;
+  for (const f of files) expect(new Database(f, { readonly: true }).pragma('integrity_check', { simple: true })).toBe('ok');
+});
+
+test('잘못된 백업 파일은 복원 전 백업을 만들기 전에 거부한다', async () => {
+  const { db } = filledDb();
+  const dir = tmpDir();
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  file.data.project_links[0].url = 'javascript:alert(1)';
+  await expect(importJson(db, file, dir, NOW)).rejects.toThrow();
+  expect(readdirSync(dir)).toEqual([]);
+});
