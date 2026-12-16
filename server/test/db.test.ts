@@ -19,7 +19,7 @@ test('migrate is idempotent', () => {
   const once = db.prepare('select count(*) c from schema_migrations').get() as { c: number };
   migrate(db);
   expect(db.prepare('select count(*) c from schema_migrations').get()).toEqual(once);
-  expect(once.c).toBe(3); // 001~003
+  expect(once.c).toBe(4); // 001~004
 });
 
 test('migrate creates the session/task/event split with unique event uid', () => {

@@ -195,3 +195,25 @@ test('잘못된 백업 파일은 복원 전 백업을 만들기 전에 거부한
   await expect(importJson(db, file, dir, NOW)).rejects.toThrow();
   expect(readdirSync(dir)).toEqual([]);
 });
+
+test('DB 제약조건에 걸리는 백업 파일(중복 도구 등)도 복원 전 백업을 만들기 전에 거부한다', async () => {
+  const { db } = filledDb();
+  const dir = tmpDir();
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  file.data.tools.push({ ...file.data.tools[0] });
+  await expect(importJson(db, file, dir, NOW)).rejects.toThrow(/UNIQUE|불러오지/);
+  expect(readdirSync(dir)).toEqual([]);
+  expect(count(db, 'projects')).toBe(1);
+});
+
+test('불러오기는 서버의 마지막 백업 기록(backup.last)을 그대로 둔다', async () => {
+  const { db } = filledDb();
+  const dir = tmpDir();
+  await sqliteBackup(db, dir, NOW);
+  const before = getSetting(db, 'backup.last', '');
+  const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+  expect(file.data.settings.map((r: { key: string }) => r.key)).not.toContain('backup.last');
+  file.data.settings.push({ key: 'backup.last', value: '{"ok":false}' });
+  await importJson(db, file, dir, NOW);
+  expect(getSetting(db, 'backup.last', '')).toBe(before);
+});

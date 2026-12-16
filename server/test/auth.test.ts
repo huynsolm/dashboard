@@ -155,3 +155,24 @@ test('한 번 쓴 인증 코드는 60초 안이라도 다시 쓸 수 없다', as
   clock.t = new Date(clock.t.getTime() + 30_000);
   expect((await login(app, 'pw', await totp())).statusCode).toBe(204); // 다음 구간의 새 코드
 });
+
+test('같은 코드로 동시에 로그인하면 하나만 통과한다', async () => {
+  const { app, totp } = await appWithUser('pw');
+  const code = await totp();
+  const rs = await Promise.all([1, 2, 3, 4].map(() => login(app, 'pw', code)));
+  expect(rs.map((r) => r.statusCode).sort()).toEqual([204, 401, 401, 401]);
+});
+
+test('2단계 인증 사용 기록은 JSON 백업에 들어가지 않고, 불러와도 바뀌지 않는다', async () => {
+  const { exportJson } = await import('../src/backup/exportJson.js');
+  const { importJson } = await import('../src/backup/importJson.js');
+  const { app, deps, clock, totp } = await appWithUser('pw');
+  expect((await login(app, 'pw', await totp())).statusCode).toBe(204);
+  const file = JSON.parse(JSON.stringify(exportJson(deps.db, clock.t)));
+  expect(JSON.stringify(file)).not.toMatch(/totp/i);
+  // 예전 백업에 들어 있던 값(미래 구간)이 와도 무시한다
+  file.data.settings.push({ key: 'totp.last_step', value: '99999999999' });
+  await importJson(deps.db, file, deps.config.backupDir, clock.t);
+  clock.t = new Date(clock.t.getTime() + 30_000);
+  expect((await login(app, 'pw', await totp())).statusCode).toBe(204);
+});

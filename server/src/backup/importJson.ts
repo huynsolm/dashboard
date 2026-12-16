@@ -5,7 +5,9 @@ import { HttpUrlSchema } from '../links.js';
 import { normalizeRemote } from '../projects/remote.js';
 import { resumeCommandFor } from '../tasks/resume.js';
 import { seedTools } from '../tools/seed.js';
-import { IMPORT_ORDER, type TableName } from './exportJson.js';
+import { openDb } from '../db/db.js';
+import { migrate } from '../db/migrate.js';
+import { IMPORT_ORDER, INTERNAL_SETTINGS, type TableName } from './exportJson.js';
 import { sqliteBackup } from './sqliteBackup.js';
 
 const Cell = z.union([z.string(), z.number(), z.null()]);
@@ -61,6 +63,35 @@ function sanitizeRow(t: TableName, row: Record<string, unknown>): void {
   }
 }
 
+const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(', ');
+
+/** 한 트랜잭션으로 지우고 넣는다. 서버 내부 설정은 지우지 않는다. 실패하면 400(롤백). */
+function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>[]>): void {
+  const columnsOf = (t: TableName) => new Set((db.prepare(`pragma table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
+  const internal = [...INTERNAL_SETTINGS];
+  try {
+    db.transaction(() => {
+      for (const t of [...IMPORT_ORDER].reverse()) {
+        if (t === 'settings') db.prepare(`delete from settings where key not in (${placeholders(internal.length)})`).run(...internal);
+        else db.prepare(`delete from ${t}`).run();
+      }
+      for (const t of IMPORT_ORDER) {
+        const allowed = columnsOf(t);
+        for (const row of rows[t]) {
+          const cols = Object.keys(row).filter((c) => allowed.has(c));
+          if (!cols.length) throw new Error(`빈 행: ${t}`);
+          db.prepare(`insert into ${t}(${cols.join(', ')}) values(${placeholders(cols.length)})`).run(...cols.map((c) => row[c]));
+        }
+      }
+      const fk = db.pragma('foreign_key_check') as unknown[];
+      if (fk.length) throw new Error('참조 관계가 맞지 않습니다');
+      seedTools(db);
+    })();
+  } catch (e) {
+    throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
+  }
+}
+
 export async function importJson(db: Database, file: unknown, backupDir: string, now: Date): Promise<{ preImportBackup: string; devicesRevoked: number }> {
   const parsed = BackupSchema.safeParse(file);
   if (!parsed.success) throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다');
@@ -70,7 +101,8 @@ export async function importJson(db: Database, file: unknown, backupDir: string,
   const rows = {} as Record<TableName, Record<string, unknown>[]>;
   try {
     for (const t of IMPORT_ORDER) {
-      rows[t] = data[t].map((raw) => {
+      const src = t === 'settings' ? data[t].filter((r) => !INTERNAL_SETTINGS.has(String(r.key))) : data[t];
+      rows[t] = src.map((raw) => {
         const row: Record<string, unknown> = { ...raw };
         if (t === 'devices') {
           // 보안: 복원된 기기 토큰은 모두 폐기. 기기는 다시 등록해야 한다.
@@ -85,27 +117,17 @@ export async function importJson(db: Database, file: unknown, backupDir: string,
     throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
   }
 
-  // 2) 바꾸기 전 현재 DB를 통째로 남긴다
-  const preImportBackup = await sqliteBackup(db, backupDir, now, 14, 'pre-import');
-
-  const columnsOf = (t: TableName) => new Set((db.prepare(`pragma table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
+  // 2) 같은 스키마의 빈 메모리 DB에 먼저 넣어 본다(중복·참조 관계 등 DB 제약조건 검사). 실패하면 백업 파일도 만들지 않는다.
+  const scratch = openDb(':memory:');
   try {
-    db.transaction(() => {
-      for (const t of [...IMPORT_ORDER].reverse()) db.prepare(`delete from ${t}`).run();
-      for (const t of IMPORT_ORDER) {
-        const allowed = columnsOf(t);
-        for (const row of rows[t]) {
-          const cols = Object.keys(row).filter((c) => allowed.has(c));
-          if (!cols.length) throw new Error(`빈 행: ${t}`);
-          db.prepare(`insert into ${t}(${cols.join(', ')}) values(${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]));
-        }
-      }
-      const fk = db.pragma('foreign_key_check') as unknown[];
-      if (fk.length) throw new Error('참조 관계가 맞지 않습니다');
-      seedTools(db);
-    })();
-  } catch (e) {
-    throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
+    migrate(scratch);
+    applyRows(scratch, rows);
+  } finally {
+    scratch.close();
   }
+
+  // 3) 바꾸기 전 현재 DB를 통째로 남기고 실제로 넣는다
+  const preImportBackup = await sqliteBackup(db, backupDir, now, 14, 'pre-import');
+  applyRows(db, rows);
   return { preImportBackup, devicesRevoked: data.devices.length };
 }

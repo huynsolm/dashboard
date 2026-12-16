@@ -37,7 +37,14 @@ export async function sqliteBackup(db: Database, dir: string, now: Date, keepDay
     for (const f of readdirSync(dir)) {
       const m = BACKUP_FILE.exec(f);
       const at = m ? parseKstStamp(m[1]) : null;
-      if (at !== null && now.getTime() - at > keepDays * DAY) unlinkSync(join(dir, f));
+      if (at !== null && now.getTime() - at > keepDays * DAY) {
+        try {
+          unlinkSync(join(dir, f));
+        } catch (e) {
+          // 다른 프로세스(정기 백업과 backup-now 등)가 먼저 지웠으면 괜찮다
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        }
+      }
     }
     if (record) setSetting(db, 'backup.last', JSON.stringify({ at: now.toISOString(), ok: true, file: name }));
     return file;
