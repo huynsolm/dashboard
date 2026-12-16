@@ -8,14 +8,14 @@ export function conflictingTaskIds(db: Database, now: Date, staleHours: number):
     .prepare(
       `select t.id, t.status, t.last_event_at, t.remote, t.branch, t.session_id, s.state
        from tasks t left join agent_sessions s on s.id = t.session_id
-       where t.archived = 0 and t.remote is not null and t.status in ('running', 'waiting', 'approval')`,
+       where t.archived = 0 and t.remote is not null and t.branch is not null and t.status in ('running', 'waiting', 'approval')`,
     )
-    .all() as { id: number; status: TaskStatus; last_event_at: string; remote: string; branch: string | null; session_id: number | null; state: 'open' | 'ended' | null }[];
+    .all() as { id: number; status: TaskStatus; last_event_at: string; remote: string; branch: string; session_id: number | null; state: 'open' | 'ended' | null }[];
   const groups = new Map<string, { id: number; session: string }[]>();
   for (const r of rows) {
     const d = displayStatus({ status: r.status, lastEventAt: r.last_event_at }, r.state, now, staleHours);
     if (d !== 'running' && d !== 'waiting' && d !== 'approval') continue;
-    const key = `${r.remote}\u0000${r.branch ?? ''}`;
+    const key = `${r.remote}\u0000${r.branch}`;
     const list = groups.get(key) ?? [];
     list.push({ id: r.id, session: r.session_id === null ? `task:${r.id}` : `s:${r.session_id}` });
     groups.set(key, list);

@@ -36,3 +36,10 @@ test('takeNewConflicts reports once and resets when cleared', () => {
   db.prepare("update tasks set status = 'running' where id = ?").run(b);
   expect(takeNewConflicts(db, NOW, 3).sort()).toEqual([a, b]);
 });
+
+test('브랜치를 모르는 업무는 충돌로 세지 않는다', () => {
+  const db = memDb();
+  mkTask(db, { remote: 'github.com/a/b', branch: null });
+  mkTask(db, { tool: 'codex', remote: 'github.com/a/b', branch: null });
+  expect(conflictingTaskIds(db, NOW, 3).size).toBe(0);
+});

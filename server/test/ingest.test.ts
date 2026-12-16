@@ -226,3 +226,62 @@ test('121st event in a minute → 429', async () => {
   tick(61_000);
   expect((await ev('PostToolUse')).statusCode).toBe(202);
 });
+
+test('최신 업무가 완료되면 다음 작업은 과거 미완료 업무를 되살리지 않고 새 업무가 된다', async () => {
+  const { ev, tick, tasks, call, session } = setup();
+  await ev('UserPromptSubmit'); // 업무 1
+  tick();
+  await ev('Stop'); // 업무 1 대기
+  tick();
+  expect((await call('POST', `/api/sessions/${session().id}/new-task`)).statusCode).toBe(204);
+  await ev('UserPromptSubmit'); // 업무 2
+  tick();
+  const t2 = tasks()[1].id as number;
+  expect((await call('POST', `/api/tasks/${t2}/done`)).statusCode).toBe(200);
+  tick();
+  await ev('UserPromptSubmit'); // 업무 3이어야 한다
+  const all = tasks();
+  expect(all).toHaveLength(3);
+  expect(all[0]).toMatchObject({ status: 'waiting' });
+  expect(all[1]).toMatchObject({ status: 'done' });
+  expect(all[2]).toMatchObject({ status: 'running' });
+  tick();
+  await ev('Stop'); // 대기 표시도 업무 3에만
+  expect(tasks()[0]).toMatchObject({ status: 'waiting', last_event_at: all[0].last_event_at });
+  expect(tasks()[2]).toMatchObject({ status: 'waiting' });
+});
+
+test('같은 세션에서 다른 저장소로 옮겨 가면 새 업무가 된다', async () => {
+  const { ev, tick, tasks } = setup();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/a.git', branch: 'main' });
+  tick();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/b.git', branch: 'main' });
+  const all = tasks();
+  expect(all).toHaveLength(2);
+  expect(all[0]).toMatchObject({ remote: 'github.com/me/a' });
+  expect(all[1]).toMatchObject({ remote: 'github.com/me/b', status: 'running' });
+});
+
+test('턴 도중 기능 브랜치를 만들면 응답 종료 때 업무 브랜치에 반영된다', async () => {
+  const { ev, tick, tasks } = setup();
+  await ev('UserPromptSubmit', { remote: 'https://github.com/me/a.git', branch: 'main' });
+  tick();
+  await ev('Stop', { branch: 'feat/login' });
+  expect(tasks()).toHaveLength(1);
+  expect(tasks()[0]).toMatchObject({ branch: 'feat/login', status: 'waiting' });
+  tick();
+  await ev('Stop', { branch: 'main' }); // 기능 브랜치에서 기본 브랜치로 돌아가도 업무 브랜치는 유지
+  expect(tasks()[0]).toMatchObject({ branch: 'feat/login' });
+});
+
+test('끝난 세션에 SessionStart 없이 작업이 오면 세션을 다시 연다', async () => {
+  const { ev, tick, session, tasks } = setup();
+  await ev('UserPromptSubmit');
+  tick();
+  await ev('SessionEnd');
+  expect(session()).toMatchObject({ state: 'ended' });
+  tick();
+  await ev('UserPromptSubmit');
+  expect(session()).toMatchObject({ state: 'open', ended_at: null });
+  expect(tasks().at(-1)).toMatchObject({ status: 'running' });
+});

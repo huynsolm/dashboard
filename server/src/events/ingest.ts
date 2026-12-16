@@ -20,7 +20,7 @@ type SessionRow = {
   force_new_task: number;
   last_event_at: string;
 };
-type TaskRow = { id: number; branch: string | null; title: string | null; project_id: number | null; status: string };
+type TaskRow = { id: number; remote: string | null; branch: string | null; title: string | null; project_id: number | null; status: string };
 
 export function cleanTitle(raw: string | undefined): string | null {
   if (!raw) return null;
@@ -62,11 +62,12 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
     }
 
     const latestTask = () =>
-      db.prepare('select id, branch, title, project_id, status from tasks where session_id = ? order by id desc limit 1').get(session!.id) as TaskRow | undefined;
-    const openTask = () =>
-      db.prepare("select id, branch, title, project_id, status from tasks where session_id = ? and status != 'done' order by id desc limit 1").get(session!.id) as
-        | TaskRow
-        | undefined;
+      db.prepare('select id, remote, branch, title, project_id, status from tasks where session_id = ? order by id desc limit 1').get(session!.id) as TaskRow | undefined;
+    // 현재 업무 = 세션의 가장 최근 업무(완료 전일 때만). 그보다 오래된 미완료 업무는 되살리지 않는다.
+    const currentTask = () => {
+      const t = latestTask();
+      return t && t.status !== 'done' ? t : undefined;
+    };
 
     let taskId: number | null = null;
 
@@ -76,15 +77,29 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
     } else {
       // 5. 종류별 처리
       const setStatus = (id: number, status: string) => db.prepare('update tasks set status = ?, last_event_at = ? where id = ?').run(status, at, id);
+      const evBranch = branch ?? session.branch;
+      const evRemote = remote ?? session.remote;
+      // 끝난 세션에 SessionStart 없이 작업이 이어지면 세션을 다시 연다
+      const reopen = () => db.prepare("update agent_sessions set state = 'open', ended_at = null where id = ? and state = 'ended'").run(session!.id);
+      // 기본 브랜치(또는 모름)에서 시작한 업무가 턴 도중 기능 브랜치로 옮겨 가면 업무 브랜치를 올려 준다
+      const promote = (task: TaskRow) => {
+        if (!isFeatureBranch(evBranch) || isFeatureBranch(task.branch)) return;
+        if (task.remote && evRemote && task.remote !== evRemote) return;
+        const projectId = task.project_id ?? (evRemote ? findProjectByRemote(db, evRemote) : null);
+        db.prepare('update tasks set branch = ?, remote = coalesce(remote, ?), project_id = ? where id = ?').run(evBranch, evRemote, projectId, task.id);
+      };
       switch (kind) {
         case 'session_start':
           db.prepare("update agent_sessions set state = 'open', ended_at = null where id = ?").run(session.id);
           break;
         case 'work_start': {
-          let task = openTask();
-          const evBranch = branch ?? session.branch;
+          reopen();
+          let task = currentTask();
           const split =
-            !task || session.force_new_task === 1 || (isFeatureBranch(evBranch) && isFeatureBranch(task.branch) && evBranch !== task.branch);
+            !task ||
+            session.force_new_task === 1 ||
+            (isFeatureBranch(evBranch) && isFeatureBranch(task.branch) && evBranch !== task.branch) ||
+            (!!evRemote && !!task.remote && evRemote !== task.remote); // 다른 저장소로 옮김
           if (split) {
             const source = (db.prepare('select kind from tools where slug = ?').get(input.tool) as { kind: string }).kind === 'server' ? 'server' : 'hook';
             const projectId = session.remote ? findProjectByRemote(db, session.remote) : null;
@@ -92,7 +107,7 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
               .prepare("insert into tasks(session_id, tool, project_id, remote, branch, status, source, started_at, last_event_at) values(?, ?, ?, ?, ?, 'running', ?, ?, ?)")
               .run(session.id, input.tool, projectId, session.remote, evBranch, source, at, at);
             db.prepare('update agent_sessions set force_new_task = 0 where id = ?').run(session.id);
-            task = { id: Number(info.lastInsertRowid), branch: evBranch, title: null, project_id: projectId, status: 'running' };
+            task = { id: Number(info.lastInsertRowid), remote: session.remote, branch: evBranch, title: null, project_id: projectId, status: 'running' };
           } else {
             // 기본 브랜치에서 시작한 업무가 기능 브랜치로 옮겨 가면 같은 업무로 보고 브랜치만 갱신
             const newBranch = isFeatureBranch(evBranch) && !isFeatureBranch(task!.branch) ? evBranch : task!.branch;
@@ -120,16 +135,19 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
         case 'approval':
         case 'error':
         case 'canceled': {
-          const task = openTask();
+          if (kind === 'waiting' || kind === 'approval') reopen();
+          const task = currentTask();
           if (task) {
+            promote(task);
             setStatus(task.id, kind);
             taskId = task.id;
           }
           break;
         }
         case 'work_done': {
-          const task = openTask();
+          const task = currentTask();
           if (task) {
+            promote(task);
             db.prepare("update tasks set status = 'done', completed_at = ?, completed_by = 'agent', last_event_at = ? where id = ?").run(at, at, task.id);
             taskId = task.id;
           }
@@ -137,10 +155,10 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
         }
         case 'session_end':
           db.prepare("update agent_sessions set state = 'ended', ended_at = ? where id = ?").run(at, session.id);
-          taskId = openTask()?.id ?? null;
+          taskId = currentTask()?.id ?? null;
           break;
         case 'other': {
-          taskId = openTask()?.id ?? null;
+          taskId = currentTask()?.id ?? null;
           break;
         }
       }
