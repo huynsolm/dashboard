@@ -26,18 +26,19 @@ const KST_STAMP = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
+  second: '2-digit',
   hourCycle: 'h23',
 });
 
-// 파일 이름용 KST 시각 `YYYYMMDD-HHmm`
+// 파일 이름용 KST 시각 `YYYYMMDD-HHmmss`
 export function kstStamp(instant: Date): string {
   const p = Object.fromEntries(KST_STAMP.formatToParts(instant).map((x) => [x.type, x.value]));
-  return `${p.year}${p.month}${p.day}-${p.hour}${p.minute}`;
+  return `${p.year}${p.month}${p.day}-${p.hour}${p.minute}${p.second}`;
 }
 
-// kstStamp의 역변환 (UTC 밀리초)
+// kstStamp의 역변환 (UTC 밀리초). 예전 형식 `YYYYMMDD-HHmm`도 읽는다.
 export function parseKstStamp(stamp: string): number | null {
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(stamp);
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})?$/.exec(stamp);
   if (!m) return null;
-  return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00+09:00`);
+  return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] ?? '00'}+09:00`);
 }

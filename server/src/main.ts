@@ -6,6 +6,9 @@ import { openDb } from './db/db.js';
 import { migrate } from './db/migrate.js';
 import { sqliteBackup } from './backup/sqliteBackup.js';
 
+// DB·WAL·백업 파일에는 로그인 정보가 들어 있다. 새로 만드는 파일은 주인만 읽게 한다(0600).
+process.umask(0o077);
+
 const config = loadConfig(process.env);
 const db = openDb(join(config.dataDir, 'biny.db'));
 migrate(db);

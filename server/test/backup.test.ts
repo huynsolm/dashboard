@@ -55,7 +55,7 @@ test('round trip restores projects and tasks', async () => {
   }
   expect(r.devicesRevoked).toBe(1);
   expect(existsSync(r.preImportBackup)).toBe(true);
-  expect(r.preImportBackup).toMatch(/pre-import-\d{8}-\d{4}\.db$/);
+  expect(r.preImportBackup).toMatch(/pre-import-\d{8}-\d{6}\.db$/);
   expect(deviceByToken(db, token)).toBeNull();
   expect(db.prepare('select token_hash, revoked_at from devices').get()).toEqual({ token_hash: 'revoked:1', revoked_at: NOW.toISOString() });
   expect(count(db, 'users')).toBe(1); // 로그인 정보는 그대로
@@ -90,9 +90,9 @@ test('sqliteBackup keeps 14 days', async () => {
   writeFileSync(join(dir, 'biny-20261203-0300.db'), 'keep'); // 13일 전
   writeFileSync(join(dir, 'notes.txt'), 'other');
   const file = await sqliteBackup(db, dir, NOW);
-  expect(file).toBe(join(dir, 'biny-20261216-1200.db')); // KST 12:00
-  expect(readdirSync(dir).sort()).toEqual(['biny-20261203-0300.db', 'biny-20261216-1200.db', 'notes.txt']);
-  expect(JSON.parse(getSetting(db, 'backup.last', '{}'))).toEqual({ at: NOW.toISOString(), ok: true, file: 'biny-20261216-1200.db' });
+  expect(file).toBe(join(dir, 'biny-20261216-120000.db')); // KST 12:00
+  expect(readdirSync(dir).sort()).toEqual(['biny-20261203-0300.db', 'biny-20261216-120000.db', 'notes.txt']);
+  expect(JSON.parse(getSetting(db, 'backup.last', '{}'))).toEqual({ at: NOW.toISOString(), ok: true, file: 'biny-20261216-120000.db' });
 });
 
 test('sqliteBackup records failure', async () => {
@@ -153,4 +153,26 @@ test('불러오기: 이어서 하기 명령은 파일 값을 쓰지 않고 다�
     { id: 99, remote: 'github.com/a/b', resume_command: null },
   ]);
   expect(JSON.stringify(db.prepare('select remote from tasks').all())).not.toContain('token');
+});
+
+test('백업 파일은 주인만 읽을 수 있고(0600), 같은 시각에 다시 만들어도 덮어쓰지 않는다', async () => {
+  const { statSync } = await import('node:fs');
+  const db = memDb();
+  const dir = join(tmpDir(), 'b');
+  const a = await sqliteBackup(db, dir, NOW, 14, 'pre-import');
+  const b = await sqliteBackup(db, dir, NOW, 14, 'pre-import');
+  expect(a).not.toBe(b);
+  expect(existsSync(a) && existsSync(b)).toBe(true);
+  expect(statSync(a).mode & 0o777).toBe(0o600);
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
+});
+
+test('복원 전 백업도 14일이 지나면 정리한다', async () => {
+  const db = memDb();
+  const dir = tmpDir();
+  writeFileSync(join(dir, 'pre-import-20261201-0300.db'), 'old');
+  writeFileSync(join(dir, 'pre-import-20261203-030000.db'), 'keep');
+  await sqliteBackup(db, dir, NOW);
+  expect(readdirSync(dir)).not.toContain('pre-import-20261201-0300.db');
+  expect(readdirSync(dir)).toContain('pre-import-20261203-030000.db');
 });
