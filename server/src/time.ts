@@ -18,3 +18,26 @@ export function kstDayRange(date: string): { startUtc: string; endUtc: string } 
   const start = Date.parse(`${date}T00:00:00.000Z`) - KST_OFFSET_MS;
   return { startUtc: new Date(start).toISOString(), endUtc: new Date(start + 86_400_000).toISOString() };
 }
+
+const KST_STAMP = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Seoul',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+// 파일 이름용 KST 시각 `YYYYMMDD-HHmm`
+export function kstStamp(instant: Date): string {
+  const p = Object.fromEntries(KST_STAMP.formatToParts(instant).map((x) => [x.type, x.value]));
+  return `${p.year}${p.month}${p.day}-${p.hour}${p.minute}`;
+}
+
+// kstStamp의 역변환 (UTC 밀리초)
+export function parseKstStamp(stamp: string): number | null {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(stamp);
+  if (!m) return null;
+  return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00+09:00`);
+}

@@ -11,6 +11,7 @@ import { registerEventRoutes } from './events/routes.js';
 import { registerTaskRoutes } from './tasks/routes.js';
 import { createBus, type Bus } from './live/bus.js';
 import { registerLive } from './live/sse.js';
+import { registerBackupRoutes } from './backup/routes.js';
 
 export type AppDeps = { db: Database; config: Config; now?: () => Date; bus?: Bus };
 
@@ -29,6 +30,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     registerDeviceRoutes(app, deps.db, now);
     registerEventRoutes(app, deps.db, now);
     registerTaskRoutes(app, deps.db, now);
+    registerBackupRoutes(app, deps.db, deps.config.backupDir, now);
   });
   return app;
 }
