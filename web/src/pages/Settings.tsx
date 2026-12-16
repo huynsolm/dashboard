@@ -147,7 +147,7 @@ function Account() {
         </div>
         {msg && <p className="muted small">{msg}</p>}
       </form>
-      <p className="muted small">2단계 인증 재설정은 서버에서 합니다: <code>docker compose exec app node server/dist/auth/cli.js setup-totp</code></p>
+      <p className="muted small">2단계 인증 재설정은 서버에서 합니다: <code>cd /opt/biny-ai && docker compose exec biny-ai node server/dist/auth/cli.js setup-totp</code></p>
     </section>
   );
 }

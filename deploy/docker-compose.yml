@@ -1,0 +1,34 @@
+# 서버에는 이 파일과 /opt/biny-ai/.env만 둔다. 이미지는 ghcr.io에서 받는다.
+services:
+  biny-ai:
+    image: ghcr.io/huynsolm/biny-ai:${IMAGE_TAG:-latest}
+    container_name: biny-ai
+    user: "1000:1000"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-3080}:3080" # 외부에 직접 열지 않는다. nginx만 접근
+    env_file: /opt/biny-ai/.env
+    environment:
+      NODE_OPTIONS: --max-old-space-size=160
+    volumes:
+      - /opt/biny-ai/data:/data
+      - /opt/biny-ai/backups:/backups
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+.git
+.github
+.superpowers
+data
+backups
+docs
+scripts
+*.log
+.env
+.env.*
