@@ -1,0 +1,208 @@
+import { useEffect, useState } from 'react';
+import { del, get, patch, post } from '../api';
+import { CopyButton } from '../components/CopyButton';
+import { fullTime } from '../labels';
+import type { Device, Settings as S, SystemStatus } from '../types';
+
+function uptime(sec: number): string {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return d > 0 ? `${d}일 ${h}시간` : h > 0 ? `${h}시간 ${m}분` : `${m}분`;
+}
+const pct = (v: number | null) => (v === null ? '확인 불가' : `${v}%`);
+
+function Devices() {
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [name, setName] = useState('');
+  const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
+  const load = () => get<Device[]>('/api/devices').then(setDevices);
+  useEffect(() => {
+    load();
+  }, []);
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const r = await post<{ id: number; token: string }>('/api/devices', { name });
+    setIssued({ name, token: r.token });
+    setName('');
+    load();
+  };
+  return (
+    <section className="card">
+      <h2>기기</h2>
+      <p className="muted small">PC마다 토큰을 하나씩 발급해 보고 스크립트에 넣습니다. 토큰은 발급할 때 한 번만 보입니다.</p>
+      {issued && (
+        <div className="notice">
+          <strong>{issued.name}</strong> 토큰 — 지금 복사해 두세요. 다시 볼 수 없습니다.
+          <code className="cmd">{issued.token}</code>
+          <div className="row">
+            <CopyButton text={issued.token} label="토큰 복사" className="btn small" />
+            <button className="btn small ghost" onClick={() => setIssued(null)}>
+              닫기
+            </button>
+          </div>
+        </div>
+      )}
+      <ul className="plain">
+        {devices.map((d) => (
+          <li key={d.id} className="row wrap">
+            <strong className={d.revoked ? 'done-text' : ''}>{d.name}</strong>
+            <span className="muted small">{d.revoked ? '폐기됨' : d.lastSeenAt ? `마지막 수신 ${fullTime(d.lastSeenAt)}` : '아직 수신 없음'}</span>
+            {!d.revoked && (
+              <>
+                <label className="check small">
+                  <input type="checkbox" checked={d.allowPromptTitle} onChange={async (e) => (await patch(`/api/devices/${d.id}`, { allowPromptTitle: e.target.checked }), load())} /> 프롬프트 제목 허용
+                </label>
+                <button
+                  className="btn small danger"
+                  onClick={async () => {
+                    if (!confirm(`'${d.name}' 기기 토큰을 폐기할까요?`)) return;
+                    await del(`/api/devices/${d.id}`);
+                    load();
+                  }}
+                >
+                  폐기
+                </button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form className="row wrap" onSubmit={add}>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="기기 이름 (예: 집 PC)" required maxLength={40} aria-label="기기 이름" />
+        <button className="btn small">토큰 발급</button>
+      </form>
+    </section>
+  );
+}
+
+function Backup() {
+  const [status, setStatus] = useState<{ last: { at: string; ok: boolean; file?: string; error?: string } | null; files: { name: string; size: number }[] } | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = () => get<NonNullable<typeof status>>('/api/backup/status').then(setStatus);
+  useEffect(() => {
+    load();
+  }, []);
+  const importFile = async (file: File) => {
+    if (!confirm('지금 데이터를 백업 파일 내용으로 바꿉니다. 바꾸기 전 상태는 서버에 자동 저장됩니다. 계속할까요?')) return;
+    try {
+      const body = JSON.parse(await file.text());
+      const r = await post<{ devicesRevoked: number; notice: string | null; preImportBackup: string }>('/api/backup/import', body);
+      setMsg(`불러왔습니다. 이전 상태: ${r.preImportBackup}${r.notice ? ` · ${r.notice}` : ''}`);
+      load();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : '불러오지 못했습니다');
+    }
+  };
+  return (
+    <section className="card">
+      <h2>백업</h2>
+      <p className="small">
+        마지막 자동 백업:{' '}
+        {status?.last ? (status.last.ok ? `${fullTime(status.last.at)} · ${status.last.file}` : `실패 (${fullTime(status.last.at)}) ${status.last.error ?? ''}`) : '아직 없음'}
+        <span className="muted"> · 매일 03:00, 14일 보관</span>
+      </p>
+      <div className="row wrap">
+        <a className="btn small" href="/api/backup/export" download>
+          JSON 내보내기
+        </a>
+        <label className="btn small">
+          JSON 불러오기
+          <input type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
+        </label>
+      </div>
+      <p className="muted small">내보내기에는 비밀번호·2단계 인증·기기 토큰이 들어가지 않습니다.</p>
+      {msg && <p className="notice">{msg}</p>}
+    </section>
+  );
+}
+
+function Account() {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [msg, setMsg] = useState('');
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await post('/api/account/password', { current, next });
+      setCurrent('');
+      setNext('');
+      setMsg('비밀번호를 바꿨습니다. 다른 기기의 로그인은 끝났습니다.');
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : '바꾸지 못했습니다');
+    }
+  };
+  return (
+    <section className="card form">
+      <h2>계정</h2>
+      <form className="form" onSubmit={submit}>
+        <label>
+          현재 비밀번호 <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+        </label>
+        <label>
+          새 비밀번호 (12자 이상) <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required minLength={12} />
+        </label>
+        <div>
+          <button className="btn small">비밀번호 변경</button>
+        </div>
+        {msg && <p className="muted small">{msg}</p>}
+      </form>
+      <p className="muted small">2단계 인증 재설정은 서버에서 합니다: <code>docker compose exec app node server/dist/auth/cli.js setup-totp</code></p>
+    </section>
+  );
+}
+
+export function Settings() {
+  const [s, setS] = useState<S | null>(null);
+  const [sys, setSys] = useState<SystemStatus | null>(null);
+  const [stale, setStale] = useState('3');
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    get<S>('/api/settings').then((x) => {
+      setS(x);
+      setStale(String(x.staleHours));
+    });
+    get<SystemStatus>('/api/system').then(setSys).catch(() => {});
+  }, []);
+  const saveStale = async () => {
+    try {
+      setS(await patch<S>('/api/settings', { staleHours: Number(stale) }));
+      setMsg('저장했습니다');
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : '저장하지 못했습니다');
+    }
+  };
+  return (
+    <div className="page">
+      <h1>설정</h1>
+      <section className="card">
+        <h2>서버 상태</h2>
+        <p className="small">
+          {sys
+            ? `대시보드 가동 ${uptime(sys.uptimeSec)} · 대시보드 메모리 ${sys.appMemMb}MB · 서버 메모리 ${pct(sys.memUsedPct)} · 디스크 ${pct(sys.diskUsedPct)}`
+            : '확인 불가'}
+        </p>
+        {s && (
+          <a className="btn small" href={s.hostingerUrl} target="_blank" rel="noopener noreferrer">
+            Hostinger 관리 페이지
+          </a>
+        )}
+      </section>
+      <Devices />
+      <section className="card">
+        <h2>무소식 판정</h2>
+        <div className="row wrap">
+          <label>
+            이벤트가 <input type="number" min={0.5} max={72} step={0.5} value={stale} onChange={(e) => setStale(e.target.value)} className="num" /> 시간 없으면 '확인 필요'
+          </label>
+          <button className="btn small" onClick={saveStale}>
+            저장
+          </button>
+          {msg && <span className="muted small">{msg}</span>}
+        </div>
+      </section>
+      <Backup />
+      <Account />
+    </div>
+  );
+}

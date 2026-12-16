@@ -44,12 +44,18 @@ test('serves the web app and falls back to index.html, api 404 stays json', asyn
   writeFileSync(join(web, 'index.html'), '<!doctype html><title>BINY</title>');
   writeFileSync(join(web, 'assets', 'app.js'), 'console.log(1)');
   const { app, call } = authedApp({ config: { ...loadConfig({}), cookieSecure: false, webDir: web } });
+  const root = await app.inject({ url: '/' });
+  expect(root.statusCode).toBe(200);
+  expect(root.body).toContain('BINY');
   const page = await app.inject({ url: '/tasks/3' });
   expect(page.statusCode).toBe(200);
   expect(page.body).toContain('BINY');
   expect(page.headers['x-content-type-options']).toBe('nosniff');
   expect(page.headers['content-security-policy']).toContain("default-src 'self'");
   expect((await app.inject({ url: '/assets/app.js' })).body).toBe('console.log(1)');
+  const missing = await app.inject({ url: '/assets/old-hash.js' });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.headers['content-type']).not.toMatch(/html/);
   const api = await app.inject({ url: '/api/nope' });
   expect(api.statusCode).toBe(401); // 로그인 없이 /api는 401
   const apiAuthed = await call('GET', '/api/nope');

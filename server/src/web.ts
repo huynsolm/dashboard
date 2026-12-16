@@ -23,11 +23,15 @@ export function registerWeb(app: FastifyInstance, webDir: string): void {
   });
 
   const hasWeb = existsSync(webDir);
-  if (hasWeb) app.register(fastifyStatic, { root: webDir, wildcard: false, index: false });
+  // wildcard: 다시 빌드해 파일 이름이 바뀌어도 재시작 없이 제공
+  if (hasWeb) app.register(fastifyStatic, { root: webDir, wildcard: true, index: false });
+
+  if (hasWeb) app.get('/', (_req, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html'));
 
   app.setNotFoundHandler((req, reply) => {
     const path = req.url.split('?')[0];
-    if (path.startsWith('/api/') || req.method !== 'GET' || !hasWeb) return reply.code(404).send({ error: '찾을 수 없습니다' });
+    // /api, 파일(확장자 있음), GET이 아닌 요청은 화면으로 돌리지 않는다
+    if (path.startsWith('/api/') || /\.[A-Za-z0-9]+$/.test(path) || req.method !== 'GET' || !hasWeb) return reply.code(404).send({ error: '찾을 수 없습니다' });
     // 화면 주소(/tasks/3 등)는 index.html로
     return reply.header('cache-control', 'no-cache').sendFile('index.html');
   });

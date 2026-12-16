@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import { get, post, setUnauthorizedHandler } from './api';
+import { Home } from './pages/Home';
+import { Login } from './pages/Login';
+import { ManualTask } from './pages/ManualTask';
+import { ProjectEdit } from './pages/ProjectEdit';
+import { Settings } from './pages/Settings';
+import { TaskDetail } from './pages/TaskDetail';
+import { Tools } from './pages/Tools';
+import { onInternalClick, usePath } from './router';
+
+type Theme = 'light' | 'dark' | null;
+
+export function applyTheme(t: Theme): void {
+  if (t) document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+
+function useTheme(): [Theme, boolean, () => void] {
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('theme') as Theme) ?? null);
+  useEffect(() => {
+    applyTheme(theme);
+    if (theme) localStorage.setItem('theme', theme);
+    else localStorage.removeItem('theme');
+  }, [theme]);
+  const dark = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  return [theme, dark, () => setTheme(dark ? 'light' : 'dark')];
+}
+
+const MENU = [
+  { href: '/', label: '홈/프로젝트', icon: '⌂' },
+  { href: '/tools', label: 'AI & 비용', icon: '◈' },
+  { href: '/settings', label: '설정', icon: '⚙' },
+];
+
+function Page({ path }: { path: string }) {
+  let m: RegExpMatchArray | null;
+  if (path === '/') return <Home />;
+  if (path === '/tools') return <Tools />;
+  if (path === '/settings') return <Settings />;
+  if (path === '/projects/new') return <ProjectEdit key="new" id={null} />;
+  if ((m = path.match(/^\/projects\/(\d+)$/))) return <ProjectEdit key={m[1]} id={Number(m[1])} />;
+  if (path === '/tasks/new') return <ManualTask />;
+  if ((m = path.match(/^\/tasks\/(\d+)$/))) return <TaskDetail key={m[1]} id={Number(m[1])} />;
+  return <p className="pad">페이지를 찾을 수 없습니다.</p>;
+}
+
+export function App() {
+  const path = usePath();
+  const [authed, setAuthed] = useState<boolean | null>(null);
+  const [theme, dark, toggleTheme] = useTheme();
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuthed(false));
+    get('/api/me')
+      .then(() => setAuthed(true))
+      .catch(() => setAuthed(false));
+  }, []);
+  if (authed === null) return null;
+  if (!authed) return <Login onDone={() => setAuthed(true)} />;
+  const active = (href: string) => (href === '/' ? path === '/' || path.startsWith('/projects') || path.startsWith('/tasks') : path.startsWith(href));
+  return (
+    <>
+      <header className="top">
+        <a href="/" onClick={onInternalClick} className="brand">
+          BINY AI
+        </a>
+        <nav className="menu">
+          {MENU.map((m) => (
+            <a key={m.href} href={m.href} onClick={onInternalClick} className={active(m.href) ? 'active' : ''}>
+              <span className="icon" aria-hidden="true">
+                {m.icon}
+              </span>
+              <span>{m.label}</span>
+            </a>
+          ))}
+        </nav>
+        <div className="row">
+          <button className="btn small ghost" onClick={toggleTheme} title={theme ? `${theme === 'dark' ? '어두운' : '밝은'} 화면 고정` : '시스템 설정 따름'}>
+            {dark ? '라이트' : '다크'}
+          </button>
+          <button
+            className="btn small ghost"
+            onClick={async () => {
+              await post('/api/logout');
+              setAuthed(false);
+            }}
+          >
+            로그아웃
+          </button>
+        </div>
+      </header>
+      <main className="content">
+        <Page path={path} />
+      </main>
+    </>
+  );
+}
