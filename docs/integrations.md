@@ -11,8 +11,8 @@
 | Claude Code | Windows | ✅ | ✅ | ✅ | ✅ | ✅ | hook → 보고 스크립트 | 2 |
 | Codex CLI | Windows | ✅ | ✅ | ✅ | ✅ | △ | hook → 보고 스크립트 | 2 |
 | Antigravity | Windows | ✅ | ✅ | ✅ | — | △ | hook → 보고 스크립트 | 2 |
-| Gemini CLI | Windows | ✅ | ✅ | ✅ | — | ✅ | hook → 보고 스크립트 | 2 (CLI를 쓸 때만) |
-| Gemini 웹 · ChatGPT | 웹/앱 | — | — | — | — | — | 수동 등록 | 1 |
+| Gemini 웹 앱 (사용 중) · ChatGPT | 웹/앱 | — | — | — | — | — | 수동 등록 | 1 |
+| (참고) Gemini CLI | Windows | ✅ | ✅ | ✅ | — | ✅ | hook → 보고 스크립트 | 쓰게 되면 2단계 방식으로 추가 |
 | Hermes | 서버 | ✅ | ✅ | ✅ | — | ✅ | 1차: 예약 작업·결과 읽기 / 2차: 플러그인 hook | 3 |
 | OpenClaw | 서버 | △ | ✅ | ✅ | — | △ | 1차: 상태 CLI·예약 작업 읽기 / 2차: 예약 작업 웹훅 | 3 |
 | 클라우드 세션 (Claude Code·Codex) | 클라우드 | — | — | — | — | — | GitHub 브랜치·PR 수집 | 3 |
@@ -43,7 +43,7 @@
 - 세션 종료 이벤트가 없다 → 무소식 3시간이면 "확인 필요".
 - 출처: https://antigravity.google/docs/hooks.md, https://discuss.ai.google.dev/t/stop-and-posttooluse-hooks-in-agents-hooks-json-never-fire-antigravity-ide-1-107-0-windows/178288
 
-### Gemini CLI (Windows, CLI를 쓰는 경우)
+### Gemini CLI (참고: 사용자는 현재 Gemini 웹 앱을 사용 — 2026-12-16 확인)
 - 설정: `~/.gemini/settings.json`의 `hooks`.
 - 이벤트: `SessionStart`(matcher `startup`·`resume`·`clear`), `BeforeAgent`/`AfterAgent`(작업 실행·응답 종료), `BeforeTool`/`AfterTool`, `SessionEnd`.
 - 주의: 동기 실행, stdout에는 JSON만.

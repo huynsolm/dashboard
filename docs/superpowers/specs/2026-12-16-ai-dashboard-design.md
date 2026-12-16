@@ -99,7 +99,7 @@
 | Codex CLI | Windows | `$CODEX_HOME/hooks.json` (공식 문서 확인, 처음에 `/hooks`에서 신뢰 승인 필요) | 재개 명령은 2단계에서 확인 후 제공 |
 | Codex 클라우드 작업 | 클라우드 | GitHub 브랜치·PR 수집 | 작업 URL |
 | Antigravity | Windows | `~/.gemini/config/hooks.json` (공식 문서 확인) | 결과물 링크 |
-| Gemini | Windows/웹 | Gemini CLI면 hook 연동(공식 문서 확인), 웹이면 수동 | 대화 URL(수동) |
+| Gemini | 웹 앱 (사용자 확인 2026-12-16) | 수동 등록 (Gemini CLI를 쓰게 되면 hook 연동 가능, `docs/integrations.md`) | 대화 URL(수동) |
 | ChatGPT | 웹/앱 | 수동 등록 | 대화 URL(수동) |
 | Hermes | 서버 | 3단계: 예약 작업 정의·실행 결과를 읽기 전용 수집 (`docs/integrations.md`) | 결과 파일 위치 |
 | OpenClaw | 서버 | 3단계: 게이트웨이·예약 작업 상태 CLI를 읽기 전용 수집 | 실행 기록 |
@@ -217,7 +217,7 @@ AI 세션 (agent_sessions)  ── 1:N ──  업무 (tasks)  ── 1:N ──
 ## 10. 자동 수집
 
 ```
-[집/회사 Windows] Claude Code · Codex · Antigravity · (Gemini CLI)
+[집/회사 Windows] Claude Code · Codex · Antigravity
       └─ hook → aidash-report ─(HTTPS, 기기 토큰)─┐
 [서버] 수집기(Hermes·OpenClaw 읽기 전용) ─(127.0.0.1)─┼─► POST /api/events ─► SQLite
 GitHub API ◄─ 10분마다 수집 ─────────────────────┘
@@ -279,7 +279,7 @@ Node.js 22 + TypeScript + Fastify, better-sqlite3(WAL, `busy_timeout=5000`, FTS5
 
 0. 서버 조사(읽기 전용) + 연동 확인
 1. 코어 서버 + 홈/프로젝트 + 설정 + 배포
-2. Windows 보고 스크립트·설치/제거 (Claude Code, Codex, Antigravity, Gemini CLI)
+2. Windows 보고 스크립트·설치/제거 (Claude Code, Codex, Antigravity)
 3. 서버 수집기(Hermes·OpenClaw 기본 상태·예약 작업 결과, 읽기 전용) + GitHub 수집
 4. 캘린더 & 히스토리 & 검색
 5. 일일 보고서 + 알림 (Telegram 먼저, 이어서 Slack)
