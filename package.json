@@ -1,0 +1,9 @@
+{
+  "name": "biny-ai-command-center",
+  "private": true,
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "test": "npm -w server test && npm -w web test --if-present",
+    "build": "npm -w web run build --if-present && npm -w server run build"
+  }
+}

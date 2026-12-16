@@ -9,3 +9,6 @@ backups/
 # 0단계 서버 조사 원본은 커밋하지 않는다 (요약만 docs/server-survey.md)
 *survey*.txt
 survey-raw/
+
+# 계획 실행 작업 공간(로컬 전용)
+.superpowers/
