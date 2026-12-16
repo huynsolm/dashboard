@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+backups/
+.env
+.env.*
+!.env.example
+
+# 0단계 서버 조사 원본은 커밋하지 않는다 (요약만 docs/server-survey.md)
+*survey*.txt
+survey-raw/

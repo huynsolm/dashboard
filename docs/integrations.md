@@ -1,0 +1,79 @@
+# AI별 연동 가능 범위 (0단계 확인 결과)
+
+- 확인일: 2026-12-16, 각 도구의 공식 문서 기준
+- **서버에서 실제로 확인할 것**: Hermes·OpenClaw의 설치 버전과 실행 방식은 서버 조사(`scripts/survey-server.sh`) 결과로 확정한다. 버전마다 기능이 달라서다.
+- 이 문서는 연동 방법만 정리한다. 0단계에서는 어떤 도구의 설정도 바꾸지 않는다.
+
+## 요약
+
+| AI | 어디서 | 세션 시작 | 작업 실행 | 응답 종료 | 승인 대기 | 세션 종료 | 연동 방법 | 단계 |
+|---|---|:---:|:---:|:---:|:---:|:---:|---|---|
+| Claude Code | Windows | ✅ | ✅ | ✅ | ✅ | ✅ | hook → 보고 스크립트 | 2 |
+| Codex CLI | Windows | ✅ | ✅ | ✅ | ✅ | △ | hook → 보고 스크립트 | 2 |
+| Antigravity | Windows | ✅ | ✅ | ✅ | — | △ | hook → 보고 스크립트 | 2 |
+| Gemini CLI | Windows | ✅ | ✅ | ✅ | — | ✅ | hook → 보고 스크립트 | 2 (CLI를 쓸 때만) |
+| Gemini 웹 · ChatGPT | 웹/앱 | — | — | — | — | — | 수동 등록 | 1 |
+| Hermes | 서버 | ✅ | ✅ | ✅ | — | ✅ | 1차: 예약 작업·결과 읽기 / 2차: 플러그인 hook | 3 |
+| OpenClaw | 서버 | △ | ✅ | ✅ | — | △ | 1차: 상태 CLI·예약 작업 읽기 / 2차: 예약 작업 웹훅 | 3 |
+| 클라우드 세션 (Claude Code·Codex) | 클라우드 | — | — | — | — | — | GitHub 브랜치·PR 수집 | 3 |
+
+✅ 공식 이벤트 있음 · △ 이벤트가 없어서 다른 신호로 판단(무소식 시간, 다음 세션 시작 등) · — 수집 불가
+
+## 도구별 내용
+
+### Claude Code (Windows)
+- 설정: `~/.claude/settings.json`의 `hooks`. 형식은 command 또는 http.
+- 이벤트: `SessionStart`(세션 시작), `UserPromptSubmit`(작업 실행), `Notification`(승인 요청, 권한 알림 matcher), `Stop`(응답 종료), `StopFailure`(오류), `SessionEnd`(세션 종료).
+- stdin 필드: `session_id`, `cwd`, `hook_event_name` 등.
+- 이어서 하기: `claude --resume <session_id>`.
+- 출처: https://code.claude.com/docs/en/hooks
+
+### Codex CLI (Windows)
+- 설정: `$CODEX_HOME/hooks.json` 또는 `config.toml`의 `[hooks]`. 처음 쓰기 전에 CLI의 `/hooks`에서 **신뢰(trust)** 승인이 필요하다(설치 안내에 포함).
+- 이벤트: `SessionStart`(matcher `startup|resume`로 새 세션과 재개 구분), `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`(승인 대기), `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop`. 문서 예시에 `SessionEnd`도 있으나 버전에 따라 다를 수 있어 2단계에서 설치 버전으로 확인.
+- stdin 필드: `session_id`, `cwd`, `hook_event_name`.
+- 이어서 하기: `codex resume <id>` 형식은 **미확인**. 2단계에서 설치 버전으로 확인하고, 확인 전에는 명령 복사 버튼을 보이지 않는다.
+- 출처: https://developers.openai.com/codex/hooks
+
+### Antigravity (Windows)
+- 설정: 전역 `~/.gemini/config/hooks.json` 또는 프로젝트 `.agents/hooks.json`.
+- 이벤트: `PreInvocation`·`PostInvocation`(모델 호출마다, 한 턴에도 여러 번), `Stop`(루프 종료, `terminationReason`으로 정상·오류·사용자 중단 구분).
+- stdin 필드: `conversationId`, `workspacePaths`, `invocationNum`.
+- 주의: hook은 동기 실행이라 도구를 멈추게 할 수 있고, stdout을 JSON으로 읽는다. hook 프로세스의 현재 폴더는 프로젝트가 아니다. Windows 1.107.0에서 hook이 실행되지 않는 버그 보고가 있으니 최신 버전이 필요하다.
+- 세션 종료 이벤트가 없다 → 무소식 3시간이면 "확인 필요".
+- 출처: https://antigravity.google/docs/hooks.md, https://discuss.ai.google.dev/t/stop-and-posttooluse-hooks-in-agents-hooks-json-never-fire-antigravity-ide-1-107-0-windows/178288
+
+### Gemini CLI (Windows, CLI를 쓰는 경우)
+- 설정: `~/.gemini/settings.json`의 `hooks`.
+- 이벤트: `SessionStart`(matcher `startup`·`resume`·`clear`), `BeforeAgent`/`AfterAgent`(작업 실행·응답 종료), `BeforeTool`/`AfterTool`, `SessionEnd`.
+- 주의: 동기 실행, stdout에는 JSON만.
+- Gemini를 웹으로만 쓴다면 수동 등록.
+- 출처: https://geminicli.com/docs/hooks/reference/
+
+### ChatGPT, Gemini 웹
+- 공개된 hook·웹훅이 없다. 대화 URL을 붙여 넣는 수동 작업 등록과 비용 관리만 한다.
+- Codex 클라우드 작업은 GitHub 브랜치·PR로 수집한다.
+
+### Hermes (서버)
+- 예약 작업: 정의 `~/.hermes/cron/jobs.json`, 실행 결과 `~/.hermes/cron/output/{job_id}/`. 예약 작업은 게이트웨이 프로세스가 돌 때만 실행된다.
+- hook 두 종류:
+  - 플러그인 hook(Python `register_hook`): `on_session_start`, `on_session_end`, `pre_tool_call`, `post_tool_call` 등. 승인 관련 hook은 관찰만 가능.
+  - 게이트웨이 이벤트 hook(`HOOK.yaml` + `handler.py`): `session:start` 등.
+- **1차 연동(3단계, Hermes 설정 무변경)**: 서버에 둔 읽기 전용 수집기가 `jobs.json`과 `output/` 폴더를 1분마다 읽는다. 예약 작업 목록, 마지막 실행 시각, 결과 파일 위치, 성공·실패를 대시보드로 보낸다. 대화 내용은 읽지 않는다.
+- **2차 연동(선택, 사용자 승인 후)**: 작은 플러그인으로 세션 시작·종료와 도구 호출 결과를 대시보드로 보낸다. Hermes 설정을 바꾸는 일이라 백업과 승인을 먼저 받는다.
+- 출처: https://hermes-agent.nousresearch.com/docs/user-guide/features/cron, https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks, https://hermes-agent.nousresearch.com/docs/developer-guide/observer-hooks
+
+### OpenClaw (서버)
+- 게이트웨이: 기본 포트 18789. 예약 작업은 게이트웨이 안에서 돈다. 작업 정의는 `~/.openclaw/cron/jobs.json`.
+- 상태 CLI(읽기 전용): `openclaw status`, `openclaw gateway status`, `openclaw cron status`, `openclaw cron list`, `openclaw cron runs --id <jobId>`.
+- hook: 내부 hook(`HOOK.md`, 이벤트 `command:new`·`command:reset`·`command:stop`·`agent:bootstrap`, 버전에 따라 `session:*`·`gateway:startup`)은 기본 꺼짐. 들어오는 웹훅 `/hooks`도 기본 꺼짐. 예약 작업이 끝날 때 밖으로 보내는 자동화 웹훅이 있고, `cron.webhookToken`으로 인증한다.
+- **1차 연동(3단계, OpenClaw 설정 무변경)**: 수집기가 1분마다 상태 CLI를 실행해 게이트웨이 상태, 예약 작업 목록, 최근 실행 결과를 대시보드로 보낸다.
+- **2차 연동(선택, 사용자 승인 후)**: 예약 작업 웹훅의 받는 주소를 대시보드로 지정한다. 기존 웹훅이 있으면 덮어쓰지 않는다.
+- 출처: https://docs.openclaw.ai/cron-jobs, https://docs.openclaw.ai/automation/hooks, https://docs.openclaw.ai/automation/cron-jobs/webhooks
+
+## 대응표 수정 사항 (계획서 Task 7에 반영)
+
+- Codex `PermissionRequest`를 승인 대기로 추가. `SessionEnd`는 있으면 사용.
+- Gemini CLI 대응 추가: `SessionStart`→세션 시작, `BeforeAgent`→작업 실행, `AfterAgent`→응답 종료, `SessionEnd`→세션 종료.
+- Codex 재개 명령은 2단계에서 확인될 때까지 만들지 않는다(`resumeCommandFor`에서 codex는 null).
+- Hermes·OpenClaw는 3단계 수집기가 공통 이벤트(`session.started`, `work.started`, `work.waiting`, `work.failed`, `work.completed`, `session.ended`)로 바꿔서 보낸다.
