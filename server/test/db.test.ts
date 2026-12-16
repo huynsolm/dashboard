@@ -16,8 +16,10 @@ test('openDb enables WAL and busy timeout', () => {
 test('migrate is idempotent', () => {
   const db = openDb(':memory:');
   migrate(db);
+  const once = db.prepare('select count(*) c from schema_migrations').get() as { c: number };
   migrate(db);
-  expect(db.prepare('select count(*) c from schema_migrations').get()).toEqual({ c: 1 });
+  expect(db.prepare('select count(*) c from schema_migrations').get()).toEqual(once);
+  expect(once.c).toBe(2); // 001, 002
 });
 
 test('migrate creates the session/task/event split with unique event uid', () => {

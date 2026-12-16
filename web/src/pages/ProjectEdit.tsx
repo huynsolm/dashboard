@@ -5,7 +5,10 @@ import { PROJECT_STATUS_LABEL, TODO_STATUS_LABEL } from '../labels';
 import { navigate } from '../router';
 import type { LinkInput, Project, Todo } from '../types';
 
-type EditLink = LinkInput & { pinned: boolean };
+// id: 저장된 링크(서버가 같은 자리에서 고친다). key: 화면 목록용 고유 키
+type EditLink = LinkInput & { pinned: boolean; id?: number; key: string };
+let keySeq = 0;
+const newKey = () => `n${++keySeq}`;
 
 export function ProjectEdit({ id }: { id: number | null }) {
   const [p, setP] = useState<Project | null>(null);
@@ -31,7 +34,7 @@ export function ProjectEdit({ id }: { id: number | null }) {
     setPinned(x.pinned);
     setAllow(x.allowPromptTitle);
     setRemotes(x.remotes.join('\n'));
-    setLinks(x.links.map(({ type, label, url, pinned }) => ({ type, label, url, pinned })));
+    setLinks(x.links.map(({ id: lid, type, label, url, pinned }) => ({ id: lid, key: `id${lid}`, type, label, url, pinned })));
   };
   useEffect(() => {
     load().catch((e) => setMsg(e.message));
@@ -40,7 +43,15 @@ export function ProjectEdit({ id }: { id: number | null }) {
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg('');
-    const body = { name, description, status, pinned, allowPromptTitle, remotes: remotes.split(/\s+/).filter(Boolean), links };
+    const body = {
+      name,
+      description,
+      status,
+      pinned,
+      allowPromptTitle,
+      remotes: remotes.split(/\s+/).filter(Boolean),
+      links: links.map(({ key: _k, ...l }) => l),
+    };
     try {
       if (id === null) {
         const created = await post<Project>('/api/projects', body);
@@ -126,7 +137,7 @@ export function ProjectEdit({ id }: { id: number | null }) {
         <fieldset>
           <legend>링크</legend>
           {links.map((l, i) => (
-            <div className="row wrap link-edit" key={i}>
+            <div className="row wrap link-edit" key={l.key}>
               <LinkTypeSelect value={l.type} onChange={(type) => setLink(i, { type })} />
               <input value={l.label} onChange={(e) => setLink(i, { label: e.target.value })} maxLength={60} aria-label="링크 이름" required />
               <input value={l.url} onChange={(e) => setLink(i, { url: e.target.value })} aria-label="링크 주소" required className="grow" />
@@ -144,7 +155,7 @@ export function ProjectEdit({ id }: { id: number | null }) {
               </button>
             </div>
           ))}
-          <LinkPaste buttonLabel="목록에 추가" onAdd={(ls) => setLinks((cur) => [...cur, ...ls.map((l) => ({ ...l, pinned: false }))])} />
+          <LinkPaste buttonLabel="목록에 추가" onAdd={(ls) => setLinks((cur) => [...cur, ...ls.map((l) => ({ ...l, pinned: false, key: newKey() }))])} />
         </fieldset>
         {msg && <p className="muted">{msg}</p>}
         <div className="row">

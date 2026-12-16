@@ -113,3 +113,42 @@ test('todo completed_at follows status', async () => {
   expect((await call('DELETE', `/api/todos/${todoId}`)).statusCode).toBe(204);
   expect((await call('PATCH', `/api/todos/${todoId}`, { status: 'done' })).statusCode).toBe(404);
 });
+
+test('프로젝트를 저장해도 남은 링크의 ID는 그대로이고 최근 열어본 링크가 다른 링크로 바뀌지 않는다', async () => {
+  const { call } = authedApp();
+  const id = await makeProject(call, {
+    name: 'p',
+    links: [
+      { type: 'prod', label: '운영', url: 'https://a.example' },
+      { type: 'repo', label: '저장소', url: 'https://github.com/a/b' },
+    ],
+  });
+  const before = (await call('GET', `/api/projects/${id}`)).json().links as { id: number; url: string }[];
+  const repo = before.find((l) => l.url === 'https://github.com/a/b')!;
+  expect((await call('POST', '/api/link-opens', { kind: 'project', id: repo.id })).statusCode).toBeLessThan(300);
+
+  // 설명만 고쳐 저장(화면은 링크를 id와 함께 다시 보낸다)
+  await call('PATCH', `/api/projects/${id}`, { description: 'x', links: before.map(({ id: lid, ...l }: Record<string, unknown>) => ({ id: lid, ...l })) });
+  const after = (await call('GET', `/api/projects/${id}`)).json().links as { id: number; url: string }[];
+  expect(after.map((l) => l.id)).toEqual(before.map((l) => l.id));
+
+  // 열어 본 링크를 지우고 새 링크 추가: 새 링크가 최근 열어본 링크에 나타나면 안 된다
+  await call('PATCH', `/api/projects/${id}`, {
+    links: [
+      { id: before[0].id, type: 'prod', label: '운영', url: 'https://a.example' },
+      { type: 'doc', label: '새 문서', url: 'https://new.example' },
+    ],
+  });
+  const board = (await call('GET', '/api/board')).json();
+  expect(board.recentLinks.map((l: { url: string }) => l.url)).toEqual([]);
+});
+
+test('다른 프로젝트의 링크 ID를 보내면 새 링크로 만든다', async () => {
+  const { call } = authedApp();
+  const a = await makeProject(call, { name: 'a', links: [{ type: 'doc', label: 'a', url: 'https://a.example' }] });
+  const b = await makeProject(call, { name: 'b' });
+  const aLink = (await call('GET', `/api/projects/${a}`)).json().links[0];
+  await call('PATCH', `/api/projects/${b}`, { links: [{ id: aLink.id, type: 'doc', label: 'b', url: 'https://b.example' }] });
+  expect((await call('GET', `/api/projects/${a}`)).json().links[0]).toMatchObject({ id: aLink.id, url: 'https://a.example' });
+  expect((await call('GET', `/api/projects/${b}`)).json().links[0].id).not.toBe(aLink.id);
+});

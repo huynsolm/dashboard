@@ -6,7 +6,7 @@ import { HttpError, idParam, parse } from '../http.js';
 import { normalizeRemote } from './remote.js';
 import { getProject, getTodo, listProjects, todosOf } from './repo.js';
 
-const ProjectLinkInput = LinkInputSchema.extend({ pinned: z.boolean().optional() });
+const ProjectLinkInput = LinkInputSchema.extend({ id: z.number().int().positive().optional(), pinned: z.boolean().optional() });
 
 const ProjectFields = z.object({
   name: z.string().trim().min(1).max(80),
@@ -53,10 +53,25 @@ function saveRemotes(db: Database, projectId: number, remotes: string[]) {
   for (const r of normalized) ins.run(projectId, r);
 }
 
+// id가 있는 링크는 그 자리에서 고치고, 없는 링크는 새로 넣고, 빠진 링크는 지운다.
+// id를 유지해야 '최근 열어본 링크' 기록이 끊기지 않는다.
 function saveLinks(db: Database, projectId: number, links: z.infer<typeof ProjectLinkInput>[]) {
-  db.prepare('delete from project_links where project_id = ?').run(projectId);
+  const owned = new Set((db.prepare('select id from project_links where project_id = ?').all(projectId) as { id: number }[]).map((r) => r.id));
+  const keep = new Set(links.map((l) => l.id).filter((id): id is number => id !== undefined && owned.has(id)));
+  const del = db.prepare('delete from project_links where id = ?');
+  for (const id of owned) if (!keep.has(id)) del.run(id);
+  const upd = db.prepare('update project_links set type = ?, label = ?, url = ?, pinned = ?, sort = ? where id = ?');
   const ins = db.prepare('insert into project_links(project_id, type, label, url, pinned, sort) values(?, ?, ?, ?, ?, ?)');
-  links.forEach((l, i) => ins.run(projectId, l.type, l.label, l.url, l.pinned ? 1 : 0, i));
+  const used = new Set<number>();
+  links.forEach((l, i) => {
+    const pinned = l.pinned ? 1 : 0;
+    if (l.id !== undefined && keep.has(l.id) && !used.has(l.id)) {
+      used.add(l.id);
+      upd.run(l.type, l.label, l.url, pinned, i, l.id);
+    } else {
+      ins.run(projectId, l.type, l.label, l.url, pinned, i);
+    }
+  });
 }
 
 export function registerProjectRoutes(app: FastifyInstance, db: Database, now: () => Date): void {
