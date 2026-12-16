@@ -68,6 +68,8 @@ sudo cp docker-compose.yml /opt/biny-ai/docker-compose.yml && sudo cp .env.examp
 
 `/opt/biny-ai/.env`의 `IMAGE_TAG=`에 배포할 커밋 SHA(GitHub Actions에서 스모크 테스트까지 통과한 것)를 넣는다. 비어 있으면 compose가 실행을 거부한다.
 
+`HOST_PORT`는 3080 그대로 둔다(서버 조사에서 비어 있음 확인). 바꿔야 한다면 같은 번호로 세 곳을 함께 바꾼다: `.env`의 `HOST_PORT`, nginx 사이트 파일의 `proxy_pass http://127.0.0.1:<포트>`, 이 문서의 확인 명령(1·4번의 `3080`). 컨테이너 안 포트는 3080 고정이라 바꾸지 않는다.
+
 ## 4. 컨테이너 실행
 
 이미지가 비공개라면 먼저 GitHub의 `read:packages` 권한 토큰으로 로그인한다(이미지에는 비밀 값이 없으므로 GitHub 패키지 설정에서 공개로 바꿔도 된다).
@@ -162,6 +164,8 @@ sudo cp /opt/biny-ai/backups/biny-<날짜>.db /opt/biny-ai/data/biny.db && sudo 
 cd /opt/biny-ai && sudo docker compose start
 ```
 
+이 `stop → cp → start` 순서는 **이미지 버전을 그대로 둘 때만** 쓴다. 업데이트를 되돌릴 때는 아래 "업데이트 되돌리기"를 따른다(`start`는 기존 컨테이너를 그대로 다시 켜므로 바뀐 `IMAGE_TAG`가 반영되지 않는다).
+
 화면의 설정 → 백업에서 JSON 내보내기·불러오기도 할 수 있다(불러오기 전 상태는 `pre-import-*.db`로 자동 저장, 기기 토큰은 모두 폐기되므로 다시 발급).
 
 ## 업데이트
@@ -171,7 +175,7 @@ cd /opt/biny-ai && sudo docker compose start
 1. 지금 버전과 DB를 남긴다(되돌릴 때 쓴다).
 
 ```bash
-grep IMAGE_TAG /opt/biny-ai/.env | sudo tee -a /root/biny-ai-predeploy/image-history.txt
+sudo grep IMAGE_TAG /opt/biny-ai/.env | sudo tee -a /root/biny-ai-predeploy/image-history.txt
 ```
 
 ```bash
@@ -188,8 +192,40 @@ cd /opt/biny-ai && sudo docker compose pull && sudo docker compose up -d
 
 ### 업데이트 되돌리기
 
-1. `.env`의 `IMAGE_TAG`를 `image-history.txt`의 직전 값으로 되돌린다.
-2. 새 버전이 DB 구조를 바꿨을 수 있으므로(새 마이그레이션) 업데이트 직전 백업으로 DB도 되돌린다: 9번의 `stop → cp → start` 순서에서 파일 이름만 `before-update-*.db`로 바꾼다.
-3. `sudo docker compose up -d` 후 4번의 확인 명령.
+새 버전이 DB 구조를 바꿨을 수 있으므로(새 마이그레이션) **새 버전 컨테이너를 먼저 지우고**, DB를 되돌린 뒤 이전 이미지로 **새로 만든다**. 새 버전이 되돌린 DB를 다시 열지 않게 하려는 순서다.
+
+1. 새 버전 컨테이너를 멈추고 지운다(데이터 폴더는 그대로 남는다).
+
+```bash
+cd /opt/biny-ai && sudo docker compose down
+```
+
+2. `/opt/biny-ai/.env`의 `IMAGE_TAG`를 `image-history.txt`의 직전 값으로 되돌리고, 그 이미지가 있는지 확인한다.
+
+```bash
+sudo tail -n 3 /root/biny-ai-predeploy/image-history.txt
+```
+
+```bash
+cd /opt/biny-ai && sudo docker compose pull
+```
+
+3. 업데이트 직전 백업으로 DB를 되돌린다(`<시각>`은 업데이트 1단계에서 출력된 파일 이름).
+
+```bash
+sudo cp /opt/biny-ai/backups/before-update-<시각>.db /opt/biny-ai/data/biny.db && sudo rm -f /opt/biny-ai/data/biny.db-wal /opt/biny-ai/data/biny.db-shm && sudo chown 10001:10001 /opt/biny-ai/data/biny.db && sudo chmod 600 /opt/biny-ai/data/biny.db
+```
+
+4. 이전 이미지로 컨테이너를 새로 만든다.
+
+```bash
+cd /opt/biny-ai && sudo docker compose up -d
+```
+
+5. 4번의 확인 명령으로 `healthy`와 이미지 버전을 보고, 브라우저에서 실제로 로그인해 본다.
+
+```bash
+sudo docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' biny-ai
+```
 
 `before-update-*.db`는 자동으로 지우지 않으므로, 확인이 끝나면 직접 지운다.

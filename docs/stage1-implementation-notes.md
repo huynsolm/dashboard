@@ -66,3 +66,15 @@ Each finding was checked against the code; every fix below has a test that faile
 - Verified locally with Docker (base image from public.ecr.aws mirror because Docker Hub returned 429; same official image): smoke script from the workflow passed; idle container ~42MiB
 - UI: task title link records opens; stale/unconfirmed rows dimmed (CSS was missing); title saves on Enter / '제목 저장' button; backup file input resets
 - Deferred: Codex resume command (stage 2, needs the real CLI); home 'today' quick check; mobile link-list accordion / favorites-first collapse; trustProxy left as is (the nginx change closes the spoofing path)
+
+## Review round 2 (Codex "fix then deploy", Antigravity "deploy ok", on 425f389)
+
+- Ruling: session branch is replaced (not coalesced) when the remote changes; unknown new branch → null — repro A/feat-a → B/none → B/feat-b made 3 tasks — none
+- Ruling: CSRF compares full origins; own origin = req.protocol (X-Forwarded-Proto via trustProxy) + req.host — scheme was ignored — none
+- Ruling: backup names reserved with open(wx, 0600) then db.backup into it — concurrent calls picked the same name — an empty file is left only if the process dies mid-backup
+- Ruling: import validates all rows before the pre-import backup — invalid files left a backup each time — none
+- Ruling: migration 003 clears link_opens when a link's url changes — policy chosen with Codex R2-07 — renaming keeps history
+- Ruling: TOTP rejects codes from an already-used 30s step (settings key totp.last_step; reset by setup-totp) — Codex raised priority for a public server — a second login within the same 30s needs the next code
+- Ruling: CI builds once, smoke-tests that image (adds real login with TOTP, backup integrity, set -euo pipefail), pushes the same image by SHA only (no latest) — tested image could differ from the pushed one — none
+- Ruling: rollback = down → old IMAGE_TAG → pull → restore before-update → up -d — compose start reused the new container — none
+- Verified locally: rebuilt image, new smoke script passed; with the data dir not writable by 10001 the script fails (exit 1)

@@ -29,36 +29,54 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE: ghcr.io/huynsolm/biny-ai:${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      # 1) 이미지를 만들어 이 러너에만 올린다
+      # 1) 이미지를 한 번만 만든다. 이 이미지를 시험하고, 통과하면 같은 이미지를 그대로 올린다.
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/Dockerfile
           load: true
-          tags: biny-ai:smoke
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      # 2) 서버와 같은 조건(전용 UID, 읽기 전용, 256MB)으로 띄워 DB 생성·헬스 체크·비밀번호 해시가 되는지 본다
+      # 2) 서버와 같은 조건(전용 UID, 읽기 전용, 256MB)으로 띄워 실제로 쓰는 기능을 확인한다
       - name: Smoke test
+        shell: bash
         run: |
+          set -euo pipefail
           sudo install -d -m 700 -o 10001 -g 10001 "$RUNNER_TEMP/data" "$RUNNER_TEMP/backups"
           docker run -d --name smoke --user 10001:10001 --read-only --tmpfs /tmp --memory 256m \
             -e NODE_OPTIONS=--max-old-space-size=160 -e COOKIE_SECURE=false \
-            -v "$RUNNER_TEMP/data:/data" -v "$RUNNER_TEMP/backups:/backups" -p 127.0.0.1:3080:3080 biny-ai:smoke
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3080/api/health && break; sleep 1; done
+            -v "$RUNNER_TEMP/data:/data" -v "$RUNNER_TEMP/backups:/backups" -p 127.0.0.1:3080:3080 "$IMAGE"
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3080/api/health >/dev/null 2>&1 && break; sleep 1; done
           curl -fsS http://127.0.0.1:3080/api/health | grep -q '"ok":true'
           curl -fsS http://127.0.0.1:3080/ | grep -qi '<!doctype html'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/api/me)" = 401
+          # 관리자 등록(argon2) → 2단계 인증 설정 → 실제 로그인
           printf 'smoke-password-1234\nsmoke-password-1234\n' | docker exec -i smoke node server/dist/auth/cli.js set-password
-          docker exec smoke node server/dist/auth/cli.js backup-now
-          sudo stat -c '%a %n' "$RUNNER_TEMP/data/biny.db" | grep -q '^600 '
+          secret=$(docker exec smoke node server/dist/auth/cli.js setup-totp | sed -n 's/.*직접 입력: \([A-Z2-7]*\).*/\1/p')
+          test -n "$secret"
+          code=$(docker exec smoke node -e "import('otplib').then(async m => console.log(await m.generate({ secret: process.argv[1] })))" "$secret")
+          test "$(curl -s -o /dev/null -w '%{http_code}' -c "$RUNNER_TEMP/jar" -H 'content-type: application/json' \
+            -d "{\"password\":\"smoke-password-1234\",\"code\":\"$code\"}" http://127.0.0.1:3080/api/login)" = 204
+          test "$(curl -s -o /dev/null -w '%{http_code}' -b "$RUNNER_TEMP/jar" http://127.0.0.1:3080/api/board)" = 200
+          # 백업 파일이 실제로 만들어지고 온전한지
+          file=$(docker exec smoke node server/dist/auth/cli.js backup-now | sed -n 's/^백업했습니다: //p')
+          test -n "$file"
+          docker exec smoke node -e "const D = require('better-sqlite3'); const d = new D(process.argv[1], { readonly: true }); if (d.pragma('integrity_check', { simple: true }) !== 'ok' || d.prepare('select count(*) c from users').get().c !== 1) process.exit(1); console.log('backup ok')" "$file"
+          sudo stat -c '%a' "$RUNNER_TEMP/data/biny.db" | grep -qx 600
+          sudo stat -c '%a' "$RUNNER_TEMP/backups/$(basename "$file")" | grep -qx 600
       - name: Smoke test logs
         if: failure()
         run: docker logs smoke || true
-      # 3) 통과하면 올린다(PR에서는 올리지 않음)
+      # 3) 통과한 그 이미지를 그대로 올린다(PR에서는 올리지 않음). 배포에는 이 커밋 SHA 태그를 쓴다.
       - if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
@@ -66,14 +84,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile
-          push: true
-          cache-from: type=gha
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          tags: |
-            ghcr.io/huynsolm/biny-ai:${{ github.sha }}
-            ghcr.io/huynsolm/biny-ai:latest
+        name: Push the tested image
+        run: |
+          docker push "$IMAGE"
+          echo "pushed: $(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")" | tee -a "$GITHUB_STEP_SUMMARY"
