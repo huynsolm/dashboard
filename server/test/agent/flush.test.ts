@@ -509,3 +509,45 @@ describe('review fixes 2', () => {
     expect(followUps).toEqual([]);
   });
 });
+
+describe('review fixes 3', () => {
+  const guardPath = (dir: string) => join(dir, 'flush.lock.reclaim');
+
+  test('clearing a dead guard never removes a guard another process just took', () => {
+    const dir = tempDir();
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    writeFileSync(guardPath(dir), JSON.stringify({ pid: 12345, owner: 'dead' }));
+    const sec = (BASE - 11_000) / 1000;
+    utimesSync(guardPath(dir), sec, sec);
+    let c: string | null = 'unset';
+    const a = acquireLock(
+      dir,
+      deps({
+        owner: 'A',
+        hooks: {
+          // A가 죽은 배타 잠금을 읽은 직후: B가 먼저 치우고 자기 것을 걸었다. 그 뒤 C도 시도한다.
+          afterGuardSeen: () => {
+            if (c !== 'unset') return;
+            writeFileSync(guardPath(dir), JSON.stringify({ pid: 2, owner: 'B' }));
+            c = acquireLock(dir, deps({ owner: 'C', alive: (pid) => pid === 2 }).d);
+          },
+        },
+      }).d,
+    );
+    expect(a).toBeNull();
+    expect(c).toBeNull();
+    expect(JSON.parse(readFileSync(guardPath(dir), 'utf8')).owner).toBe('B');
+  });
+
+  test('two processes clearing the same dead guard: only one may remove it', () => {
+    const dir = tempDir();
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    writeFileSync(guardPath(dir), JSON.stringify({ pid: 12345, owner: 'dead' }));
+    const sec = (BASE - 11_000) / 1000;
+    utimesSync(guardPath(dir), sec, sec);
+    let b: string | null = 'unset';
+    const a = acquireLock(dir, deps({ owner: 'A', hooks: { afterGuardSeen: () => b === 'unset' && (b = acquireLock(dir, deps({ owner: 'B' }).d)) } }).d);
+    expect([a, b].filter(Boolean)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(dir, 'flush.lock'), 'utf8')).owner).toBe(a ?? b);
+  });
+});

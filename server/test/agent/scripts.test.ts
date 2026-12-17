@@ -110,3 +110,14 @@ test('uninstall.ps1 stops when the program is missing but an install record rema
   expect(branch).toContain('install-state.json');
   expect(branch).toContain('return');
 });
+
+test('install.ps1 restores the old config.json unless the new one was verified', () => {
+  const s = text('install.ps1');
+  const check = s.indexOf('if (-not (Test-OnlyMe $configPath))');
+  const verified = s.indexOf('$configVerified = $true');
+  expect(check).toBeGreaterThan(0);
+  expect(verified).toBeGreaterThan(check);
+  const fin = s.slice(s.lastIndexOf('} finally {'));
+  expect(fin).toContain('-not $configVerified');
+  expect(fin).toContain('[IO.File]::Move($configOld, $configPath)');
+});

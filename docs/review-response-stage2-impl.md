@@ -60,3 +60,15 @@ Codex 판정: 해결 9건, 부분 해결 5건, 결론 고친 뒤 병합. Antigra
 
 - 테스트: 서버 309개(이번 8개 추가), 웹 115개, 빌드 통과. `docs/agent-checksums.md`·`$ReportSha256` 갱신.
 - PowerShell 쪽 테스트는 스크립트 구조를 확인합니다. 실제 Windows에서의 권한·종료 코드 동작은 현장 확인에서 봅니다.
+
+## 3차 수정 확인 대응 (`9ce26af` 기준)
+
+Codex 판정: J-02·J-04·J-05 해결, J-01·J-03 부분 해결, 결론 고친 뒤 병합. 이번 회차에는 Codex 결과만 받았습니다.
+
+| 번호 | 지적 | 조치 | 테스트 |
+|---|---|---|---|
+| K-01 | 죽은 회수 배타 잠금을 여러 프로세스가 동시에 치울 때, 남이 새로 건 배타 잠금이 옮겨지고 사라질 수 있음 | 옮겼다 되돌리는 방식을 없앴습니다. 죽은 배타 잠금(내용·수정 시각)마다 표식 파일을 `wx`로 먼저 만든 한 프로세스만 그것을 치울 수 있습니다. 그 프로세스도 내용을 다시 읽어 같을 때만 지웁니다. 죽은 주인은 풀 수 없으므로 확인과 삭제 사이에 파일이 바뀌지 않습니다. 남의 잠금은 옮기지도 지우지도 않습니다. 표식은 10분 뒤 배타 잠금을 쥔 프로세스가 정리합니다 | `clearing a dead guard never removes a guard another process just took`(A 읽음 → B가 새로 걸고 → C 시도), `two processes clearing the same dead guard: only one may remove it` |
+| K-02 | 새 설정의 권한 확인에서 예외가 나면 이전 설정을 지움 | `$configPlaced`·`$configVerified`로 상태를 나눔. 권한 확인이 끝까지 성공해야 이전 설정을 지움. 실패하거나 예외가 나면 `finally`가 새 파일을 지우고 이전 설정을 되돌림. 되돌리지 못하면 이전 설정 파일을 남기고 위치를 알려 줌 | `install.ps1 restores the old config.json unless the new one was verified` |
+
+- 테스트: 서버 312개(3개 추가), 웹 115개, 빌드 통과. `docs/agent-checksums.md`·`$ReportSha256` 갱신.
+- K-02는 PowerShell 코드 구조만 테스트로 확인합니다. 실제 Windows에서 예외가 나는 경우는 재현하지 못했습니다.

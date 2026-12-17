@@ -2,7 +2,7 @@
 # 사용: irm https://ai.biny.cloud/agent/install.ps1 | iex
 # 토큰은 숨김 입력으로만 받습니다. 명령 줄과 PowerShell 기록에 남지 않습니다.
 & {
-$ReportSha256 = '5a8892ed954f225a036d56a0b3aa492478c229958ab2811af85557df106ecb61'
+$ReportSha256 = 'a71338805d27980fcb39989c5b3c3f228a46d23f94b53936ca6e90077c85bad1'
 $ErrorActionPreference = 'Stop'
 $prevEncoding = [Console]::OutputEncoding
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -34,6 +34,8 @@ $temp = $null
 $configTemp = $null
 $configOld = $null
 $configPath = $null
+$configPlaced = $false
+$configVerified = $false
 try {
   Write-Host 'BINY AI 보고 프로그램을 설치합니다.'
 
@@ -134,11 +136,13 @@ try {
   }
   [IO.File]::Move($configTemp, $configPath)
   $configTemp = $null
+  $configPlaced = $true
+  # 권한 확인이 끝까지 성공해야 검증된 것으로 본다. 실패하거나 예외가 나면 finally가 새 파일을 지우고 이전 것을 되돌린다(검수 K-02).
   if (-not (Test-OnlyMe $configPath)) {
-    Remove-Item -LiteralPath $configPath -Force
-    Write-Host '토큰 파일에 다른 사용자 권한이 생겨 지웠습니다. 이전 설정으로 되돌리고 설치를 멈춥니다.'
+    Write-Host '토큰 파일에 다른 사용자 권한이 생겼습니다. 이전 설정으로 되돌리고 설치를 멈춥니다.'
     return
   }
+  $configVerified = $true
   if ($configOld) { Remove-Item -LiteralPath $configOld -Force; $configOld = $null }
 
   # 6. 도구별 미리보기를 보여 주고, 도구마다 적용 여부를 묻는다
@@ -180,10 +184,14 @@ try {
   $token = $null
   if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
   if ($configTemp -and (Test-Path -LiteralPath $configTemp)) { Remove-Item -LiteralPath $configTemp -Force -ErrorAction SilentlyContinue }
-  # 새 설정을 놓지 못했으면 옆에 옮겨 둔 이전 설정을 되돌린다
+  # 새 설정이 검증되지 않았으면 그것을 지우고, 옆에 옮겨 둔 이전 설정을 되돌린다.
+  # 되돌리지 못하면 이전 설정 파일은 지우지 않고 위치를 알려 준다.
+  if ($configPlaced -and -not $configVerified -and (Test-Path -LiteralPath $configPath)) {
+    Remove-Item -LiteralPath $configPath -Force -ErrorAction SilentlyContinue
+  }
   if ($configOld -and (Test-Path -LiteralPath $configOld)) {
-    if (-not (Test-Path -LiteralPath $configPath)) {
-      try { [IO.File]::Move($configOld, $configPath) } catch { Write-Host "이전 설정을 되돌리지 못했습니다: $configOld" }
+    if (-not $configVerified) {
+      try { [IO.File]::Move($configOld, $configPath) } catch { Write-Host "이전 설정을 되돌리지 못했습니다. 이전 설정 파일: $configOld" }
     } else {
       Remove-Item -LiteralPath $configOld -Force -ErrorAction SilentlyContinue
     }

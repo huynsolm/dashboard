@@ -343,7 +343,12 @@ function abandoned(lock, deps) {
 }
 
 // 회수용 배타 잠금. 10초 넘게 남아 있고 주인이 죽었거나 내용을 못 읽으면, 회수 중에 죽은 것으로 보고
-// 치운 뒤 바로 다시 시도한다(검수 J-01). 치울 때는 옮겨서 내용을 다시 보고, 남의 새 것이면 되돌린다.
+// 치운 뒤 바로 다시 시도한다(검수 J-01).
+// 치울 권리는 그 죽은 잠금(내용·수정 시각)마다 표식 파일을 wx로 먼저 만든 한 프로세스에만 있다.
+// 죽은 주인은 풀 수 없으므로, 표식을 가진 프로세스가 내용을 다시 확인하고 지우는 사이에 그 파일이
+// 다른 것으로 바뀌지 않는다. 남이 새로 건 잠금은 옮기지도 지우지도 않는다(검수 K-01).
+const MARKER_MAX_AGE_MS = 10 * 60 * 1000;
+
 function takeGuard(guard, mine, owner, deps) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -353,13 +358,16 @@ function takeGuard(guard, mine, owner, deps) {
       if (e.code !== 'EEXIST') return false;
     }
     let seen;
+    let mtime;
     try {
-      if (deps.now() - fs.statSync(guard).mtimeMs <= GUARD_STALE_MS) return false;
+      mtime = fs.statSync(guard).mtimeMs;
+      if (deps.now() - mtime <= GUARD_STALE_MS) return false;
       seen = fs.readFileSync(guard, 'utf8');
     } catch (e) {
       if (e.code === 'ENOENT') continue;
       return false;
     }
+    hook(deps, 'afterGuardSeen');
     let pid = null;
     try {
       pid = JSON.parse(seen).pid;
@@ -367,31 +375,40 @@ function takeGuard(guard, mine, owner, deps) {
       pid = null;
     }
     if (typeof pid === 'number' && deps.pidAlive(pid)) return false;
-    const moved = `${guard}.stale-${owner}`;
+    const marker = `${guard}.clear-${sha256(Buffer.from(`${mtime}\n${seen}`)).slice(0, 16)}`;
     try {
-      fs.renameSync(guard, moved);
+      fs.writeFileSync(marker, owner, { flag: 'wx' });
+    } catch {
+      return false; // 다른 프로세스가 이 잠금을 치우는 중이거나 이미 치웠다
+    }
+    let cur;
+    try {
+      cur = fs.readFileSync(guard, 'utf8');
     } catch (e) {
       if (e.code === 'ENOENT') continue;
       return false;
     }
-    let now = null;
+    if (cur !== seen) return false; // 이미 다른 것으로 바뀜: 건드리지 않는다
     try {
-      now = fs.readFileSync(moved, 'utf8');
-    } catch {
-      now = null;
+      fs.unlinkSync(guard);
+    } catch (e) {
+      if (e.code !== 'ENOENT') return false;
     }
-    if (now !== seen) {
-      try {
-        fs.linkSync(moved, guard); // 그 사이 새로 걸린 남의 것: 되돌린다
-      } catch {
-        // 이미 다른 것이 있음
-      }
-      unlinkQuiet(moved);
-      return false;
-    }
-    unlinkQuiet(moved);
   }
   return false;
+}
+
+// 오래된 표식 파일 정리(배타 잠금을 쥐고 있을 때만)
+function cleanMarkers(dir, deps) {
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith('flush.lock.reclaim.clear-')) continue;
+      const file = path.join(dir, f);
+      if (deps.now() - fs.statSync(file).mtimeMs > MARKER_MAX_AGE_MS) unlinkQuiet(file);
+    }
+  } catch {
+    // 정리는 다음 기회에
+  }
 }
 
 // 내가 건 배타 잠금일 때만 푼다
@@ -429,6 +446,7 @@ function acquireLock(dir, deps) {
         const mine = JSON.stringify({ pid: process.pid, owner });
         if (!takeGuard(guard, mine, owner, deps)) return null;
         try {
+          cleanMarkers(dir, deps);
           if (!abandoned(lock, deps)) return null; // 배타 잠금 안에서 다시 확인
           const stale = `${lock}.stale-${owner}`;
           op(deps, 'renameSync')(lock, stale);
