@@ -155,3 +155,42 @@ test('수동 도구 자리는 업무 상태와 상관없이 휴식으로 센다'
   expect(c.waiting).toBe(0);
   expect(c.idle).toBe(2);
 });
+
+test('오류로 끝난 세션의 업무도 자리를 지키고 개수와 맞는다', () => {
+  const db = memDb();
+  mkTask(db, { sessionState: 'ended', status: 'error', lastEventAt: ago(2) });
+  const o = getOffice(db, NOW);
+  const cc = tool(o, 'claude-code');
+  expect(cc.seats[0].task?.displayStatus).toBe('error');
+  expect(cc.connection).toBe('live');
+  expect(o.counts.error).toBe(1);
+  expect(o.waitingForMe.map((t) => t.displayStatus)).toEqual(['error']);
+});
+
+test('요약의 진행 중·확인 필요는 자동 수집 도구만 센다', () => {
+  const db = memDb();
+  mkTask(db, { tool: 'chatgpt', session: null, status: 'running', lastEventAt: ago(5) });
+  mkTask(db, { tool: 'gemini', session: null, status: 'running', lastEventAt: ago(5 * 60) });
+  mkTask(db, { status: 'running', lastEventAt: ago(1) });
+  const o = getOffice(db, NOW);
+  expect(o.summary.running).toBe(o.counts.running);
+  expect(o.summary.running).toBe(1);
+  expect(o.summary.attention).toBe(0);
+});
+
+test('끝나고 완료된 과거 세션이 많아도 빠르다', () => {
+  const db = memDb();
+  const insS = db.prepare("insert into agent_sessions(tool, external_id, state, started_at, last_event_at) values('codex', ?, 'ended', ?, ?)");
+  const insT = db.prepare("insert into tasks(session_id, tool, title, status, source, started_at, last_event_at, completed_at) values(?, 'codex', 'old', 'done', 'hook', ?, ?, ?)");
+  const old = ago(10_000);
+  db.transaction(() => {
+    for (let i = 0; i < 5000; i++) insT.run(insS.run(`old-${i}`, old, old).lastInsertRowid, old, old, old);
+  })();
+  mkTask(db, { tool: 'codex', status: 'running', lastEventAt: ago(1) });
+  getOffice(db, NOW);
+  const t0 = performance.now();
+  const o = getOffice(db, NOW);
+  const ms = performance.now() - t0;
+  expect(tool(o, 'codex').seats).toHaveLength(1);
+  expect(ms).toBeLessThan(40);
+});
