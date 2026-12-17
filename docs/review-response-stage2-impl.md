@@ -43,5 +43,5 @@
 
 - `npm test`: 서버 301개(이전 283개 + 18개), 웹 115개 통과. `npm run build` 통과.
 - `docs/agent-checksums.md`와 `install.ps1`의 `$ReportSha256`을 갱신했습니다. 저장소 파일과 빌드 결과의 해시가 같습니다.
-- Windows CI(`agent-windows`) 결과는 push 뒤 아래에 적습니다.
+- Windows CI(`agent-windows`, `b4ae8d5`): 보고 프로그램 테스트 113개 통과, PowerShell 5.1 구문 오류 0개.
 - 실제 Windows PC 설치·제거는 배포 후 `docs/stage2-field-check.md`로 확인합니다.
