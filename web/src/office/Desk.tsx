@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { OfficeTool, Seat } from '../types';
-import { elapsedText, seatLook, seatName } from './model';
+import { agoText, elapsedText, seatLook, seatName } from './model';
 import { characterSheet, furnitureSheet } from './sprites';
 
 export function spriteStyle(sheet: { url: string; frames: number }): CSSProperties {
@@ -47,6 +47,7 @@ export function Desk(props: {
         <span className="state one-line">
           {look.text}
           {showElapsed ? ` · ${elapsedText(task, now)}` : ''}
+          {!task && tool.connection === 'idle' && tool.lastActivityAt ? ` · 마지막 활동 ${agoText(tool.lastActivityAt, now)}` : ''}
         </span>
         {device && <span className="device">{device}</span>}
       </div>

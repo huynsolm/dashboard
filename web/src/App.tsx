@@ -35,9 +35,9 @@ const MENU = [
   { href: '/settings', label: '설정', icon: '⚙' },
 ];
 
-function Page({ path }: { path: string }) {
+function Page({ path, dark }: { path: string; dark: boolean }) {
   let m: RegExpMatchArray | null;
-  if (path === '/') return <Office />;
+  if (path === '/') return <Office night={dark} />;
   if (path === '/board') return <Home />;
   if (path === '/tools') return <Tools />;
   if (path === '/settings') return <Settings />;
@@ -50,7 +50,7 @@ function Page({ path }: { path: string }) {
 
 // 앱을 처음 열 때 / 로 들어왔고 마지막으로 고른 보기가 보드면 한 번만 /board로 바꾼다.
 function restoreView(): void {
-  const to = initialView(location.pathname, localStorage.getItem(VIEW_KEY));
+  const to = initialView(location.pathname, localStorage.getItem(VIEW_KEY), location.search);
   if (to) history.replaceState(null, '', to);
 }
 
@@ -100,7 +100,7 @@ export function App() {
         </div>
       </header>
       <main className="content">
-        <Page path={path} />
+        <Page path={path} dark={dark} />
       </main>
     </>
   );

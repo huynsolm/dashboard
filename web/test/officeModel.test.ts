@@ -108,3 +108,8 @@ test('seatCategory는 위쪽 개수와 같은 기준', async () => {
   expect(seatCategory(otool({ connection: 'offline' }), seat())).toBe('offline');
   expect(seatCategory(otool({ autoCollect: false, connection: 'manual' }), seat({ task: otask({ displayStatus: 'waiting' }) }))).toBe('idle');
 });
+
+test('미리보기 주소는 저장된 보드 보기보다 우선', () => {
+  expect(initialView('/', 'board', '?demo=1')).toBeNull();
+  expect(initialView('/', 'board', '?x=1')).toBe('/board');
+});

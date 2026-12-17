@@ -56,15 +56,20 @@ function span(min: number): string {
   return m ? `${h}시간 ${m}분` : `${h}시간`;
 }
 
+export function agoText(iso: string, now: Date): string {
+  const min = Math.floor((now.getTime() - Date.parse(iso)) / 60_000);
+  if (min < 1) return '방금';
+  if (min >= 24 * 60) return `${Math.floor(min / 1440)}일 전`;
+  if (min >= 60) return `${Math.floor(min / 60)}시간 전`;
+  return `${min}분 전`;
+}
+
 export function elapsedText(task: OfficeTask, now: Date): string {
   if (task.displayStatus === 'running') {
     const min = Math.floor((now.getTime() - Date.parse(task.startedAt)) / 60_000);
     return min < 1 ? '방금 시작' : `${span(min)}째`;
   }
-  const min = Math.floor((now.getTime() - Date.parse(task.lastEventAt)) / 60_000);
-  if (min < 1) return '방금';
-  if (min >= 60) return `${Math.floor(min / 60)}시간 전`;
-  return `${min}분 전`;
+  return agoText(task.lastEventAt, now);
 }
 
 const NO_PROJECT = '프로젝트 없음';
@@ -84,8 +89,9 @@ export function sessionGroups(office: Office): { project: string; items: { tool:
 
 export const VIEW_KEY = 'officeView';
 
-// 첫 화면(/)에서만, 마지막으로 고른 보기가 보드면 /board로 보낸다.
-export function initialView(path: string, stored: string | null): string | null {
+// 첫 화면(/)에서만, 마지막으로 고른 보기가 보드면 /board로 보낸다. 미리보기 주소(?demo=1)는 그대로 둔다.
+export function initialView(path: string, stored: string | null, search = ''): string | null {
+  if (new URLSearchParams(search).get('demo') === '1') return null;
   return path === '/' && stored === 'board' ? '/board' : null;
 }
 

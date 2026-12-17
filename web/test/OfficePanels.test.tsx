@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 test('캐릭터를 누르면 상세 패널이 열리고 기기·브랜치·최근 기록이 보인다', async () => {
-  render(<Office />);
+  render(<Office night={false} />);
   fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중, 로그인 고치기/ }));
   const panel = await screen.findByRole('dialog', { name: '로그인 고치기' });
   await within(panel).findByText('메모 내용');
@@ -74,7 +74,7 @@ test('캐릭터를 누르면 상세 패널이 열리고 기기·브랜치·최�
 });
 
 test('Esc로 닫힌다', async () => {
-  render(<Office />);
+  render(<Office night={false} />);
   fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중/ }));
   await screen.findByRole('dialog');
   fireEvent.keyDown(document, { key: 'Escape' });
@@ -82,7 +82,7 @@ test('Esc로 닫힌다', async () => {
 });
 
 test('닫기 버튼과 바깥 클릭으로 닫힌다', async () => {
-  const { container } = render(<Office />);
+  const { container } = render(<Office night={false} />);
   fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중/ }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '닫기' }));
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -94,35 +94,35 @@ test('닫기 버튼과 바깥 클릭으로 닫힌다', async () => {
 
 test('상세 패널: 업무가 사라지면 안내', async () => {
   detail = new ApiError(404, 'not found');
-  render(<Office />);
+  render(<Office night={false} />);
   fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중/ }));
   expect(await screen.findByText('이 업무는 더 이상 없습니다')).toBeTruthy();
 });
 
 test('미리보기에서는 상세를 서버에서 받지 않는다', async () => {
   history.replaceState(null, '', '/?demo=1');
-  render(<Office />);
+  render(<Office night={false} />);
   fireEvent.click(await screen.findByRole('button', { name: /^Codex, 작업 중/ }));
   await screen.findByRole('dialog');
   expect(calls.filter((c) => c.startsWith('/api/tasks'))).toHaveLength(0);
 });
 
 test('세션 패널은 프로젝트별로 묶고 접힘을 기억한다', async () => {
-  const first = render(<Office />);
+  const first = render(<Office night={false} />);
   const panel = await screen.findByRole('complementary', { name: '실시간 세션' });
   expect(within(panel).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['가람', '하늘']);
   expect(panel.textContent).toContain('오늘 완료18');
   fireEvent.click(within(panel).getByRole('button', { name: '세션 패널 접기' }));
   expect(localStorage.getItem('officeSessionPanel')).toBe('closed');
   first.unmount();
-  render(<Office />);
+  render(<Office night={false} />);
   await screen.findByRole('heading', { name: '4F 개발팀' });
   expect(screen.getByRole('button', { name: '세션 패널 펴기' })).toBeTruthy();
   expect(screen.queryByRole('heading', { level: 3, name: '가람' })).toBeNull();
 });
 
 test('세션 패널 줄을 누르면 같은 상세 패널', async () => {
-  render(<Office />);
+  render(<Office night={false} />);
   const panel = await screen.findByRole('complementary', { name: '실시간 세션' });
   fireEvent.click(within(panel).getByRole('button', { name: /Claude Code #2/ }));
   expect(await screen.findByRole('dialog', { name: '배너 문구' })).toBeTruthy();

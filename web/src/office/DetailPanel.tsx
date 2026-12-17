@@ -16,9 +16,11 @@ export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: Of
   const { taskId, seat, tool, demo, refreshKey, onClose } = props;
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [problem, setProblem] = useState('');
+  // 404를 한 번 보면 닫을 때까지 다시 묻지 않는다(지운 번호가 다른 업무에 다시 쓰여도 엉뚱한 업무를 보이지 않게)
+  const [gone, setGone] = useState(false);
 
   useEffect(() => {
-    if (demo || taskId === null) return;
+    if (demo || taskId === null || gone) return;
     let alive = true;
     get<TaskDetail>(`/api/tasks/${taskId}`)
       .then((d) => {
@@ -28,12 +30,16 @@ export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: Of
       })
       .catch((e) => {
         if (!alive) return;
-        setProblem(e instanceof ApiError && e.status === 404 ? '이 업무는 더 이상 없습니다' : e instanceof Error ? e.message : '불러오지 못했습니다');
+        if (e instanceof ApiError && e.status === 404) {
+          setGone(true);
+          setDetail(null);
+          setProblem('이 업무는 더 이상 없습니다');
+        } else setProblem(e instanceof Error ? e.message : '불러오지 못했습니다');
       });
     return () => {
       alive = false;
     };
-  }, [taskId, demo, refreshKey]);
+  }, [taskId, demo, refreshKey, gone]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();

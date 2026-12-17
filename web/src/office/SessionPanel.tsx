@@ -33,9 +33,13 @@ export function SessionPanel(props: { office: Office; onOpen: (seat: Seat, tool:
                   <li key={`${tool.slug}-${seat.seatNo}`}>
                     <button type="button" className={`session-row st-${seat.task!.displayStatus}`} onClick={() => props.onOpen(seat, tool)}>
                       <span className="one-line">{seatName(tool, seat)}</span>
-                      <span className="dot" aria-label={STATUS_LABEL[seat.task!.displayStatus]}>
-                        {STATUS_ICON[seat.task!.displayStatus]}
-                      </span>
+                      {tool.autoCollect ? (
+                        <span className="dot" aria-label={STATUS_LABEL[seat.task!.displayStatus]}>
+                          {STATUS_ICON[seat.task!.displayStatus]}
+                        </span>
+                      ) : (
+                        <span className="manual-badge">수동</span>
+                      )}
                     </button>
                   </li>
                 ))}

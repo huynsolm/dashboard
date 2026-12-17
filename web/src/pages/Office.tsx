@@ -46,14 +46,10 @@ function useNow(): Date {
   return now;
 }
 
-const isNight = () => {
-  const t = document.documentElement.dataset.theme;
-  return t ? t === 'dark' : !!mq('(prefers-color-scheme: dark)')?.matches;
-};
-
 const ME: OfficeTool = { slug: 'biny', name: 'BINY', kind: 'api', autoCollect: true, connection: 'live', lastActivityAt: null, seats: [] };
 
-export function Office() {
+// night: 앱의 다크/라이트 상태. 테마 버튼을 누르면 바로 밤/낮 사무실로 바뀐다.
+export function Office({ night }: { night: boolean }) {
   const [demo, setDemo] = useState(() => new URLSearchParams(location.search).get('demo') === '1');
   const { office, error, live } = useOffice({ demo });
   const [filter, setFilter] = useState<CountKey | null>(null);
@@ -68,9 +64,11 @@ export function Office() {
   const reduce = useReducedMotion();
   const hidden = useHidden();
   const now = useNow();
-  const night = isNight();
 
+  // 미리보기와 실제 데이터가 섞이지 않게, 전환할 때 고른 자리와 강조를 지운다
   const toggleDemo = (on: boolean) => {
+    setPicked(null);
+    setFilter(null);
     setDemo(on);
     history.replaceState(null, '', on ? '/?demo=1' : '/');
   };
@@ -127,7 +125,7 @@ export function Office() {
           <WaitingBar tasks={office.waitingForMe} now={now} demo={demo} onDetail={detail} />
         </>
       )}
-      {shown && <DetailPanel taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
+      {shown && <DetailPanel key={`${demo ? 'demo' : 'real'}-${shown.tool.slug}-${shown.seat.task?.id ?? 'none'}`} taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
     </div>
   );
 }
