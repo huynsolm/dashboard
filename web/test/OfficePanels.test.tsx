@@ -1,0 +1,129 @@
+import { test, expect, afterEach, beforeEach, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { office, otask, otool, seat } from './fixtures';
+import type { Office as OfficeData, TaskDetail } from '../src/types';
+
+let data: OfficeData;
+let detail: TaskDetail | Error;
+const calls: string[] = [];
+vi.mock('../src/api', async () => {
+  const real = await vi.importActual<typeof import('../src/api')>('../src/api');
+  return {
+    ApiError: real.ApiError,
+    get: vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url === '/api/office') return data;
+      if (detail instanceof Error) throw detail;
+      return detail;
+    }),
+    post: vi.fn(),
+    recordOpen: vi.fn(),
+  };
+});
+import { ApiError } from '../src/api';
+import { Office } from '../src/pages/Office';
+
+class FakeES {
+  addEventListener() {}
+  close() {}
+}
+
+const t1 = otask({ id: 7, title: '로그인 고치기', projectName: '가람', deviceName: '회사 PC', branch: 'fix/login' });
+const t2 = otask({ id: 8, title: '배너 문구', projectName: '하늘', displayStatus: 'approval' });
+
+function mkDetail(): TaskDetail {
+  return {
+    ...t1,
+    status: 'running',
+    notes: '메모 내용',
+    completedBy: null,
+    remote: 'github.com/x/y',
+    events: Array.from({ length: 12 }, (_, i) => ({ id: 100 - i, event: 'e', kind: 'work_start', at: new Date(Date.now() - i * 60_000).toISOString(), detail: null })),
+    session: null,
+  };
+}
+
+beforeEach(() => {
+  calls.length = 0;
+  localStorage.clear();
+  data = office({
+    tools: [otool({ seats: [seat({ task: t1 }), seat({ seatNo: 2, task: t2 })] })],
+    summary: { doneToday: 18, running: 5, attention: 3, todayTodos: 0 },
+  });
+  detail = mkDetail();
+  vi.stubGlobal('EventSource', FakeES);
+  vi.stubGlobal('matchMedia', vi.fn((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })));
+  history.replaceState(null, '', '/');
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+test('캐릭터를 누르면 상세 패널이 열리고 기기·브랜치·최근 기록이 보인다', async () => {
+  render(<Office />);
+  fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중, 로그인 고치기/ }));
+  const panel = await screen.findByRole('dialog', { name: '로그인 고치기' });
+  await within(panel).findByText('메모 내용');
+  expect(panel.textContent).toContain('회사 PC');
+  expect(panel.textContent).toContain('fix/login');
+  expect(panel.textContent).toContain('가람');
+  expect(within(panel).getAllByRole('listitem')).toHaveLength(10);
+  expect(within(panel).getByRole('link', { name: '상세 페이지' }).getAttribute('href')).toBe('/tasks/7');
+  expect(calls).toContain('/api/tasks/7');
+});
+
+test('Esc로 닫힌다', async () => {
+  render(<Office />);
+  fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중/ }));
+  await screen.findByRole('dialog');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('닫기 버튼과 바깥 클릭으로 닫힌다', async () => {
+  const { container } = render(<Office />);
+  fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중/ }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '닫기' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Claude Code, 작업 중/ }));
+  await screen.findByRole('dialog');
+  fireEvent.mouseDown(container.querySelector('.panel-backdrop')!);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('상세 패널: 업무가 사라지면 안내', async () => {
+  detail = new ApiError(404, 'not found');
+  render(<Office />);
+  fireEvent.click(await screen.findByRole('button', { name: /^Claude Code, 작업 중/ }));
+  expect(await screen.findByText('이 업무는 더 이상 없습니다')).toBeTruthy();
+});
+
+test('미리보기에서는 상세를 서버에서 받지 않는다', async () => {
+  history.replaceState(null, '', '/?demo=1');
+  render(<Office />);
+  fireEvent.click(await screen.findByRole('button', { name: /^Codex, 작업 중/ }));
+  await screen.findByRole('dialog');
+  expect(calls.filter((c) => c.startsWith('/api/tasks'))).toHaveLength(0);
+});
+
+test('세션 패널은 프로젝트별로 묶고 접힘을 기억한다', async () => {
+  const first = render(<Office />);
+  const panel = await screen.findByRole('complementary', { name: '실시간 세션' });
+  expect(within(panel).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['가람', '하늘']);
+  expect(panel.textContent).toContain('오늘 완료18');
+  fireEvent.click(within(panel).getByRole('button', { name: '세션 패널 접기' }));
+  expect(localStorage.getItem('officeSessionPanel')).toBe('closed');
+  first.unmount();
+  render(<Office />);
+  await screen.findByRole('heading', { name: '4F 개발팀' });
+  expect(screen.getByRole('button', { name: '세션 패널 펴기' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { level: 3, name: '가람' })).toBeNull();
+});
+
+test('세션 패널 줄을 누르면 같은 상세 패널', async () => {
+  render(<Office />);
+  const panel = await screen.findByRole('complementary', { name: '실시간 세션' });
+  fireEvent.click(within(panel).getByRole('button', { name: /Claude Code #2/ }));
+  expect(await screen.findByRole('dialog', { name: '배너 문구' })).toBeTruthy();
+});

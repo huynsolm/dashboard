@@ -51,11 +51,12 @@ test('캐릭터 버튼의 aria-label에 이름·상태 글자·제목이 들어�
 });
 
 test('+2 배지를 누르면 6명이 보인다', async () => {
-  render(<Office />);
+  const { container } = render(<Office />);
   await screen.findByRole('heading', { name: '4F 개발팀' });
-  expect(screen.getAllByRole('button', { name: /^Claude Code/ })).toHaveLength(4);
-  fireEvent.click(screen.getByRole('button', { name: '+2 더 보기' }));
-  expect(screen.getAllByRole('button', { name: /^Claude Code/ })).toHaveLength(6);
+  const building = within(container.querySelector('.building') as HTMLElement);
+  expect(building.getAllByRole('button', { name: /^Claude Code/ })).toHaveLength(4);
+  fireEvent.click(building.getByRole('button', { name: '+2 더 보기' }));
+  expect(building.getAllByRole('button', { name: /^Claude Code/ })).toHaveLength(6);
 });
 
 test('실제 데이터일 때는 미리보기 띠가 없다', async () => {

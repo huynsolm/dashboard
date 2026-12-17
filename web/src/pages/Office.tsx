@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Desk } from '../office/Desk';
+import { DetailPanel } from '../office/DetailPanel';
+import { SessionPanel } from '../office/SessionPanel';
 import { Floor } from '../office/Floor';
 import { floorsOf, VIEW_KEY, type CountKey } from '../office/model';
 import { TopBar } from '../office/TopBar';
@@ -55,7 +57,14 @@ export function Office() {
   const [demo, setDemo] = useState(() => new URLSearchParams(location.search).get('demo') === '1');
   const { office, error, live } = useOffice({ demo });
   const [filter, setFilter] = useState<CountKey | null>(null);
-  const [, setSelected] = useState<number | null>(null);
+  // 고른 자리. 실시간 갱신이 오면 같은 업무를 현재 데이터에서 다시 찾는다(없으면 마지막 모습 유지).
+  const [picked, setPicked] = useState<{ seat: Seat; tool: OfficeTool } | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) first.current = false;
+    else setRefreshKey((k) => k + 1);
+  }, [office]);
   const reduce = useReducedMotion();
   const hidden = useHidden();
   const now = useNow();
@@ -69,8 +78,15 @@ export function Office() {
     localStorage.setItem(VIEW_KEY, 'board');
     navigate('/board');
   };
-  const open = (s: Seat) => s.task && setSelected(s.task.id);
-  const detail = (t: OfficeTask) => setSelected(t.id);
+  const open = (seat: Seat, tool: OfficeTool) => seat.task && setPicked({ seat, tool });
+  const detail = (t: OfficeTask) => {
+    const found = office?.tools.flatMap((tool) => tool.seats.filter((s) => s.task?.id === t.id).map((seat) => ({ seat, tool })))[0];
+    const tool = office?.tools.find((x) => x.slug === t.tool) ?? { ...ME, slug: t.tool, name: t.toolName };
+    setPicked(found ?? { seat: { sessionId: t.sessionId, seatNo: 1, task: t, justDone: false }, tool });
+  };
+  const close = useCallback(() => setPicked(null), []);
+  const current = picked && office?.tools.flatMap((tool) => tool.seats.filter((s) => s.task?.id === picked.seat.task?.id).map((seat) => ({ seat, tool })))[0];
+  const shown = current ?? picked;
 
   const cls = ['office', reduce ? 'motion-off' : '', hidden ? 'paused' : '', night ? 'night' : 'day', demo ? 'is-demo' : ''].filter(Boolean).join(' ');
   return (
@@ -106,10 +122,12 @@ export function Office() {
                 </div>
               </section>
             </div>
+            <SessionPanel office={office} onOpen={open} />
           </div>
           <WaitingBar tasks={office.waitingForMe} now={now} demo={demo} onDetail={detail} />
         </>
       )}
+      {shown && <DetailPanel taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
     </div>
   );
 }

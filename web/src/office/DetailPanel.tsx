@@ -1,0 +1,112 @@
+import { useEffect, useState } from 'react';
+import { ApiError, get } from '../api';
+import { CopyButton } from '../components/CopyButton';
+import { LinkButtons } from '../components/LinkButtons';
+import { EVENT_KIND_LABEL, STATUS_LABEL } from '../labels';
+import { onInternalClick } from '../router';
+import type { OfficeTool, Seat, TaskDetail } from '../types';
+import { seatName } from './model';
+
+const at = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
+
+const isNarrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 719px)').matches;
+
+// 캐릭터를 눌렀을 때 여는 창. 데스크톱은 오른쪽, 좁은 화면은 아래에서 올라온다.
+export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: OfficeTool; demo: boolean; refreshKey: number; onClose: () => void }) {
+  const { taskId, seat, tool, demo, refreshKey, onClose } = props;
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [problem, setProblem] = useState('');
+
+  useEffect(() => {
+    if (demo || taskId === null) return;
+    let alive = true;
+    get<TaskDetail>(`/api/tasks/${taskId}`)
+      .then((d) => {
+        if (!alive) return;
+        setDetail(d);
+        setProblem('');
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setProblem(e instanceof ApiError && e.status === 404 ? '이 업무는 더 이상 없습니다' : e instanceof Error ? e.message : '불러오지 못했습니다');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taskId, demo, refreshKey]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const task = (!demo && detail) || seat.task;
+  const title = task?.title ?? seatName(tool, seat);
+  const device = tool.kind === 'server' ? 'VPS' : (task?.deviceName ?? '—');
+  return (
+    <>
+      <div className="panel-backdrop" onMouseDown={onClose} />
+      <aside className={`detail-panel${isNarrow() ? ' sheet' : ''}`} role="dialog" aria-label={title}>
+        <header className="panel-head">
+          <h2 className="one-line" title={title}>
+            {title}
+          </h2>
+          <button type="button" className="btn small ghost" aria-label="닫기" onClick={onClose}>
+            ✕
+          </button>
+        </header>
+        {problem ? (
+          <p className="muted">{problem}</p>
+        ) : (
+          task && (
+            <>
+              {detail?.notes && !demo && <p className="notes">{detail.notes}</p>}
+              <dl className="facts">
+                <dt>AI</dt>
+                <dd>{seatName(tool, seat)}</dd>
+                <dt>상태</dt>
+                <dd>{STATUS_LABEL[task.displayStatus]}</dd>
+                <dt>기기</dt>
+                <dd>{device}</dd>
+                <dt>프로젝트</dt>
+                <dd>{seat.task?.projectName ?? '프로젝트 없음'}</dd>
+                <dt>브랜치</dt>
+                <dd>{task.branch ?? '—'}</dd>
+                {detail?.remote && !demo && (
+                  <>
+                    <dt>저장소</dt>
+                    <dd className="one-line">{detail.remote}</dd>
+                  </>
+                )}
+              </dl>
+              <div className="panel-actions">
+                <LinkButtons links={task.links} disabled={demo} />
+                {task.resumeCommand && <CopyButton text={task.resumeCommand} label="명령 복사" disabled={demo} />}
+              </div>
+              <h3 className="panel-sub">최근 기록</h3>
+              {demo ? (
+                <p className="muted">미리보기에는 기록이 없습니다</p>
+              ) : detail ? (
+                <ol className="events">
+                  {detail.events.slice(0, 10).map((e) => (
+                    <li key={e.id}>
+                      <span className="num">{at(e.at)}</span> {EVENT_KIND_LABEL[e.kind] ?? e.kind}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="muted">불러오는 중…</p>
+              )}
+              {!demo && (
+                <a className="btn small" href={`/tasks/${task.id}`} onClick={onInternalClick}>
+                  상세 페이지
+                </a>
+              )}
+            </>
+          )
+        )}
+      </aside>
+    </>
+  );
+}
