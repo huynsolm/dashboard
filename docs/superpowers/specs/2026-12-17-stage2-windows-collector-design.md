@@ -57,7 +57,7 @@
 설치 폴더: `%LOCALAPPDATA%\BinyAI\`
 - `aidash-report.cjs`: 보고 프로그램 겸 설정 병합 도구
 - `config.json`: `{ server, token, sendTitle }`. 폴더 권한은 현재 사용자만(상속 끊음).
-- `queue.jsonl`: 보내지 못한 이벤트(최대 500건, 넘으면 가장 오래된 것부터 버림)
+- `queue\`: 보내지 못한 이벤트를 **이벤트 하나에 파일 하나**로 둔다(`<시각ms>-<UUID>.json`, 최대 500개, 넘으면 가장 오래된 것부터 버림). 한 파일에 모아 두면 전송 프로세스가 파일을 다시 쓰는 동안 hook이 추가한 이벤트가 사라질 수 있어서다.
 - `install-state.json`: 도구별로 설치 전에 설정 파일이 있었는지, 백업 파일 이름
 - `backup\`: 도구별 설정 원본 백업(`<도구>-<시각>.json`)
 - `agent.log`: 오류만 기록, 256KB를 넘으면 앞부분을 버림. 토큰·프롬프트는 기록하지 않음.
@@ -91,18 +91,18 @@ node "C:/Users/<사용자>/AppData/Local/BinyAI/aidash-report.cjs" --biny-ai <�
    - 작업 폴더: `cwd` 또는 `workspacePaths[0]`. **PC 안에서 git을 읽는 데만 쓰고 서버로 보내지 않는다.**
    - Antigravity `PreInvocation`은 `invocationNum === 0`일 때만 보낸다. `Stop`은 `terminationReason`을 함께 보낸다.
    - 제목: `config.sendTitle`이 켜져 있고 작업 시작 이벤트일 때만, 프롬프트 첫 줄 80자. 서버는 기기 설정과 프로젝트 설정이 둘 다 켜져 있을 때만 저장한다(기존 규칙).
-3. 이벤트에 UUID와 현재 시각을 붙여 `queue.jsonl`에 한 줄 추가한다.
+3. 이벤트에 UUID와 현재 시각을 붙여 `queue\`에 새 파일로 쓴다(임시 이름으로 쓰고 이름 바꾸기).
 4. 전송 프로세스를 분리 실행한다(`detached`, 창 숨김, 입출력 무시)하고 즉시 stdout에 `{}`를 쓰고 종료 코드 0으로 끝난다.
 5. 어떤 오류가 나도 `{}`와 종료 코드 0으로 끝난다. 오류는 `agent.log`에만 남긴다.
 
 ### 5.4 전송 프로세스 (`--flush`)
 
 - 잠금 파일(`flush.lock`, 60초 지나면 버려진 것으로 봄)로 한 번에 하나만 돈다.
-- 대기열을 앞에서부터 처리한다.
+- 대기열 파일을 이름순(시각순)으로 처리한다.
   - git 정보가 아직 없으면 `git -C <폴더> remote get-url origin`, `git -C <폴더> rev-parse --abbrev-ref HEAD`(각 2초 제한). 원격 주소에서 `user:pass@` 같은 인증 정보를 지운다.
   - `POST <server>/api/events`, `Authorization: Bearer <token>`, 10초 제한. 보내는 필드는 서버 `EventSchema`의 것만(작업 폴더 제외).
-  - 응답 202·200: 대기열에서 지움. 400: 지우고 기록(다시 보내도 같음). 401: 멈추고 "토큰이 폐기되었거나 올바르지 않음"을 기록. 429·5xx·네트워크 오류: 멈추고 다음 호출 때 같은 ID로 다시 보냄.
-- 대기열은 임시 파일에 쓰고 이름을 바꿔 교체한다(쓰다가 꺼져도 깨지지 않게).
+  - 응답 202·200: 그 파일을 지움. 400: 지우고 기록(다시 보내도 같음). 401: 멈추고 "토큰이 폐기되었거나 올바르지 않음"을 기록. 429·5xx·네트워크 오류: 멈추고 다음 호출 때 같은 ID로 다시 보냄.
+- git 정보를 채우면 그 파일만 임시 파일에 쓰고 이름을 바꿔 교체한다. 다른 이벤트 파일은 건드리지 않는다.
 - 따로 예약 작업을 만들지 않는다. 다음 hook 호출이 남은 것을 다시 보낸다.
 
 ### 5.5 설치 (`install.ps1`)
@@ -132,7 +132,7 @@ irm https://ai.biny.cloud/agent/uninstall.ps1 | iex
 ```
 
 - `node aidash-report.cjs --uninstall-hooks`: 각 설정 파일에서 표식이 있는 항목만 지운다. 이벤트 배열이 비면 그 키를 지우고, `hooks`가 비면 `hooks`를 지운다. 설치 전에 파일이 없었고 지운 뒤 빈 객체면 파일을 지운다.
-- 설치 폴더의 `config.json`(토큰), `queue.jsonl`, `aidash-report.cjs`를 지운다. `backup\`과 `agent.log`는 남기고 위치를 알려 준다.
+- 설치 폴더의 `config.json`(토큰), `queue\`, `aidash-report.cjs`를 지운다. `backup\`과 `agent.log`는 남기고 위치를 알려 준다.
 - 서버의 기기 토큰 폐기는 설정 화면에서 사용자가 한다(안내 문구 출력).
 
 ### 5.7 서버 변경
