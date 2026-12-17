@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, get } from '../api';
 import { CopyButton } from '../components/CopyButton';
 import { LinkButtons } from '../components/LinkButtons';
@@ -51,6 +51,16 @@ export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: Of
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId, demo, refreshKey, gone]);
 
+  // 모달: 열리면 닫기 버튼으로 포커스, 닫히면 열기 전 요소(캐릭터 등)가 남아 있으면 그리로 돌려준다
+  const closeBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    closeBtn.current?.focus();
+    return () => {
+      if (before && before !== document.body && before.isConnected) before.focus();
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
@@ -63,12 +73,12 @@ export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: Of
   return (
     <>
       <div className="panel-backdrop" onMouseDown={onClose} />
-      <aside className={`detail-panel${isNarrow() ? ' sheet' : ''}`} role="dialog" aria-label={title}>
+      <aside className={`detail-panel${isNarrow() ? ' sheet' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="panel-head">
           <h2 className="one-line" title={title}>
             {title}
           </h2>
-          <button type="button" className="btn small ghost" aria-label="닫기" onClick={onClose}>
+          <button type="button" ref={closeBtn} className="btn small ghost" aria-label="닫기" onClick={onClose}>
             ✕
           </button>
         </header>

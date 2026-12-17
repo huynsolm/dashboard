@@ -215,3 +215,56 @@ test('위쪽 메뉴·아래 메뉴·기다리는 업무 바의 실제 높이를 
   rect.mockRestore();
   vi.unstubAllGlobals();
 });
+
+test('아래 창·상세 창이 열린 동안 앱 위쪽 메뉴도 inert이고, 상세 창도 모달이다', async () => {
+  document.body.insertAdjacentHTML('afterbegin', '<header class="top"><button>로그아웃</button></header>');
+  const top = document.querySelector('header.top')!;
+  detail = mkDetail();
+  render(<Office night={false} />);
+  await screen.findByRole('heading', { name: '4F 개발팀' });
+  fireEvent.click(screen.getByRole('button', { name: '세션 목록' }));
+  expect(top.hasAttribute('inert')).toBe(true);
+  // 아래 창에서 업무를 고르면 상세 창으로 넘어가도 배경은 계속 막힌다
+  fireEvent.click(within(screen.getByRole('dialog', { name: '세션 목록' })).getAllByRole('button', { name: /^Claude Code/ })[0]);
+  const panel = await screen.findByRole('dialog', { name: '로그인 고치기' });
+  expect(panel.getAttribute('aria-modal')).toBe('true');
+  expect(document.activeElement).toBe(within(panel).getByRole('button', { name: '닫기' }));
+  expect(top.hasAttribute('inert')).toBe(true);
+  expect(document.querySelector('.building')!.closest('[inert]')).not.toBeNull();
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(top.hasAttribute('inert')).toBe(false);
+  expect(document.querySelector('[inert]')).toBeNull();
+  top.remove();
+});
+
+test('캐릭터에서 연 상세 창을 닫으면 그 캐릭터로 포커스가 돌아온다', async () => {
+  detail = mkDetail();
+  render(<Office night={false} />);
+  const desk = (await screen.findAllByRole('button', { name: /로그인 고치기/ }))[0];
+  desk.focus();
+  fireEvent.click(desk);
+  const panel = await screen.findByRole('dialog', { name: '로그인 고치기' });
+  fireEvent.click(within(panel).getByRole('button', { name: '닫기' }));
+  expect(document.activeElement).toBe(desk);
+});
+
+test('ResizeObserver가 없어도 높이를 한 번 재고, 화면 크기가 바뀌거나 누를 때 다시 잰다', async () => {
+  let h = 47;
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return { height: this.classList.contains('top') ? h : 0 } as DOMRect;
+  });
+  vi.stubGlobal('ResizeObserver', undefined);
+  document.body.insertAdjacentHTML('afterbegin', '<header class="top"></header>');
+  const { container } = render(<Office night={false} />);
+  await screen.findByRole('heading', { name: '4F 개발팀' });
+  const root = container.querySelector('.office') as HTMLElement;
+  expect(root.style.getPropertyValue('--top-h')).toBe('47px');
+  h = 60;
+  window.dispatchEvent(new Event('resize'));
+  await new Promise((r) => setTimeout(r, 30));
+  expect(root.style.getPropertyValue('--top-h')).toBe('60px');
+  document.querySelector('header.top')!.remove();
+  rect.mockRestore();
+});

@@ -114,7 +114,7 @@ export function Office({ night }: { night: boolean }) {
   const loaded = !!office;
   useEffect(() => {
     const el = root.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el) return;
     const targets: [string, Element | null][] = [
       ['--top-h', document.querySelector('.top')],
       ['--menu-h', document.querySelector('.menu')],
@@ -123,16 +123,36 @@ export function Office({ night }: { night: boolean }) {
     const measure = () => {
       for (const [name, t] of targets) if (t) el.style.setProperty(name, `${Math.ceil(t.getBoundingClientRect().height)}px`);
     };
-    const ro = new ResizeObserver(measure);
-    for (const [, t] of targets) if (t) ro.observe(t);
-    return () => ro.disconnect();
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      for (const [, t] of targets) if (t) ro.observe(t);
+      return () => ro.disconnect();
+    }
+    // ResizeObserver가 없는 브라우저: 화면 크기가 바뀌거나 무언가를 누른 뒤(전체 보기·접기) 다시 잰다
+    const later = () => requestAnimationFrame(measure);
+    window.addEventListener('resize', later);
+    el.addEventListener('click', later);
+    return () => {
+      window.removeEventListener('resize', later);
+      el.removeEventListener('click', later);
+    };
   }, [loaded]);
+
+  // 아래 창이나 상세 창이 열린 동안은 모달: 오피스 배경과 앱 위쪽 메뉴를 inert로 막는다
+  const modal = sessionsOpen || !!shown;
+  useEffect(() => {
+    if (!modal) return;
+    const top = document.querySelector('header.top');
+    top?.setAttribute('inert', '');
+    return () => top?.removeAttribute('inert');
+  }, [modal]);
 
   const cls = ['office', reduce ? 'motion-off' : '', hidden ? 'paused' : '', night ? 'night' : 'day', demo ? 'is-demo' : ''].filter(Boolean).join(' ');
   return (
     <div className={cls} ref={root}>
       {/* 아래 창이 열린 동안 배경은 키보드·마우스로 닿지 않는다(display: contents라 배치는 그대로) */}
-      <div className="office-main" inert={sessionsOpen}>
+      <div className="office-main" inert={modal}>
       {demo && (
         <div className="demo-banner" role="status" aria-label="미리보기 안내">
           {DEMO_TEXT}

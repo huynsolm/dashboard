@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { systemStatus } from '../src/system.js';
 import { authedApp, tmpDir } from './helpers.js';
 import { loadConfig } from '../src/config.js';
@@ -78,4 +78,17 @@ test('해시된 /assets는 1년 immutable, /fonts는 7일 캐시, 화면 주소�
   expect((await app.inject({ url: '/favicon.svg' })).headers['cache-control']).toBe('public, max-age=0');
   expect((await app.inject({ url: '/' })).headers['cache-control']).toBe('no-cache');
   expect((await app.inject({ url: '/board' })).headers['cache-control']).toBe('no-cache');
+});
+
+test('WEB_DIR가 상대 경로여도 /assets·/fonts 캐시 규칙이 맞는다', async () => {
+  const web = tmpDir();
+  mkdirSync(join(web, 'assets'));
+  mkdirSync(join(web, 'fonts'));
+  writeFileSync(join(web, 'index.html'), '<!doctype html>');
+  writeFileSync(join(web, 'assets', 'a-1.js'), '1');
+  writeFileSync(join(web, 'fonts', 'f.css'), '@font-face{}');
+  const rel = relative(process.cwd(), web);
+  const { app } = authedApp({ config: { ...loadConfig({}), cookieSecure: false, webDir: rel } });
+  expect((await app.inject({ url: '/assets/a-1.js' })).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+  expect((await app.inject({ url: '/fonts/f.css' })).headers['cache-control']).toBe('public, max-age=604800');
 });

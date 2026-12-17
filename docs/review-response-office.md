@@ -74,3 +74,17 @@
 | A-D4-03 | 보드의 전역 `.conflict`가 충돌 자리 이름을 갈색으로 바꾸고 0.2rem 밀어냄 | **고침.** 오피스 안에서 그 규칙을 끊음 | 브라우저 라이트: 충돌 자리 이름 색이 다른 자리와 같음, `margin-top` 0 |
 | A-D4-05 | CSS만으로 동작 줄이기가 보장되지 않고 `.seat` 전환이 남음 | **고침.** `@media (prefers-reduced-motion: reduce)` 블록 추가, `.seat` 전환도 끔 | 브라우저 `reducedMotion: 'reduce'`: `document.getAnimations()` 0개 |
 | A-D4-06 | 글꼴·CSS 캐시 헤더가 `max-age=0` | **고침.** 해시된 `/assets`는 1년 `immutable`, `/fonts`는 7일. 함께 찾은 문제: `index.html`의 `no-cache`가 `sendFile`에 덮여 `max-age=0`으로 나가고 있었음 → 바로잡음 | 서버 `해시된 /assets는 1년 immutable, /fonts는 7일 캐시, 화면 주소는 no-cache` |
+
+---
+
+# 5차 확인 반영
+
+검수 대상 `e5147a0`. Antigravity "배포해도 됨"(낮음 2건, **A-D5**), Codex "고친 뒤 배포"(**C-D5**). 모두 반영했습니다.
+
+확인: `npm test` → 서버 185개, 화면 109개 통과. `npm run build` 통과. 실제 브라우저(Chromium, 390×844, 미리보기)에서 아래 키보드 시나리오를 다시 확인했습니다.
+
+| 지적 | 내용 | 처리 | 확인 |
+|---|---|---|---|
+| C-D5-01, A-D5-01 | 아래 창에서 Shift+Tab으로 앱 위쪽 메뉴(로그아웃 등)에 닿음. 아래 창에서 상세 창으로 넘어가면 배경이 풀려 창이 2개 열림. 상세 창에 `aria-modal` 없음 | **고침.** 아래 창이나 상세 창이 열린 동안 오피스 배경과 앱 위쪽 메뉴(`header.top`)를 모두 `inert`로 막음. 상세 창도 `aria-modal="true"`, 열면 닫기 버튼으로 포커스, 닫으면 열기 전 요소(캐릭터)로 포커스 복원 | 화면 `아래 창·상세 창이 열린 동안 앱 위쪽 메뉴도 inert이고, 상세 창도 모달이다`, `캐릭터에서 연 상세 창을 닫으면 그 캐릭터로 포커스가 돌아온다`. 브라우저: 열기 → "닫기", Shift+Tab → 브라우저 밖(body) → 다시 창 안. 상세 창에서 Tab 30회 동안 배경에 닿지 않음, 창 2개가 열리지 않음 |
+| C-D5-02 | ResizeObserver가 없으면 높이를 재지 않아 미리보기 띠·1F 링크 가림이 되살아남 | **고침.** 처음에 한 번 재고, ResizeObserver가 없으면 화면 크기 변경과 누름(전체 보기·접기) 뒤에 다시 잼 | 화면 `ResizeObserver가 없어도 높이를 한 번 재고…`. 브라우저(`delete window.ResizeObserver`): 메뉴 0~47px, 띠 48~91px, 전체 보기 후 "오늘 마감" 클릭 가능 |
+| A-D5-02 | `WEB_DIR`가 상대 경로면 캐시 규칙이 맞지 않음 | **고침.** 시작할 때 절대 경로로 바꿈. 함께 찾은 점: `@fastify/static`이 상대 경로를 거부해 이전에는 상대 `WEB_DIR`로 서버가 뜨지 않았음 → 이제 뜸 | 서버 `WEB_DIR가 상대 경로여도 /assets·/fonts 캐시 규칙이 맞는다` |

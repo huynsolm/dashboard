@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { resolve, sep } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 
@@ -14,7 +14,9 @@ const CSP = [
   "form-action 'self'",
 ].join('; ');
 
-export function registerWeb(app: FastifyInstance, webDir: string): void {
+export function registerWeb(app: FastifyInstance, dir: string): void {
+  // 상대 경로(WEB_DIR=./web/dist)도 받는다. @fastify/static은 절대 경로만 받고, 캐시 규칙도 절대 경로로 비교한다
+  const webDir = resolve(dir);
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'no-referrer');
@@ -26,8 +28,8 @@ export function registerWeb(app: FastifyInstance, webDir: string): void {
   const hasWeb = existsSync(webDir);
   // wildcard: 다시 빌드해 파일 이름이 바뀌어도 재시작 없이 제공
   // 캐시: 빌드 해시가 붙은 /assets는 1년 immutable, 저장소에 둔 글꼴(/fonts)은 7일, 나머지는 매번 확인
-  const assetsDir = join(webDir, 'assets') + sep;
-  const fontsDir = join(webDir, 'fonts') + sep;
+  const assetsDir = resolve(webDir, 'assets') + sep;
+  const fontsDir = resolve(webDir, 'fonts') + sep;
   if (hasWeb)
     app.register(fastifyStatic, {
       root: webDir,
