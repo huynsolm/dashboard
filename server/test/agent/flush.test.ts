@@ -616,3 +616,45 @@ describe('review fixes 4', () => {
     expect((await flush(dir, CONFIG, deps({ clock, alive: (pid) => pid === process.pid }).d)).stoppedBy).toBe('locked');
   });
 });
+
+describe('review fixes 5', () => {
+  const guardPath = (dir: string) => join(dir, 'flush.lock.reclaim');
+  function deadBoth(dir: string) {
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    writeFileSync(guardPath(dir), JSON.stringify({ pid: 12345, owner: 'dead' }));
+    const sec = (BASE - 11_000) / 1000;
+    utimesSync(guardPath(dir), sec, sec);
+  }
+  const markers = (dir: string) => readdirSync(dir).filter((f) => f.includes('.clear-'));
+  async function leaveMarker(dir: string) {
+    const stop = () => {
+      throw new Error('paused');
+    };
+    await expect(flush(dir, CONFIG, deps({ hooks: { afterMarker: stop } }).d)).rejects.toThrow('paused');
+    const m = join(dir, markers(dir)[0]);
+    utimesSync(m, BASE / 1000, BASE / 1000);
+    return m;
+  }
+
+  test('a live owner keeps its marker however old it is', async () => {
+    const dir = tempDir();
+    put(dir);
+    deadBoth(dir);
+    await leaveMarker(dir);
+    const clock = { t: BASE + 601_000 };
+    const r = await flush(dir, CONFIG, deps({ clock, alive: (pid) => pid === process.pid }).d);
+    expect(r.stoppedBy).toBe('locked');
+    expect(markers(dir)).toHaveLength(1);
+  });
+
+  test('an unreadable marker is taken over only after 10 minutes', async () => {
+    const dir = tempDir();
+    put(dir);
+    deadBoth(dir);
+    const m = await leaveMarker(dir);
+    writeFileSync(m, '');
+    utimesSync(m, BASE / 1000, BASE / 1000);
+    expect((await flush(dir, CONFIG, deps({ clock: { t: BASE + 11_000 } }).d)).stoppedBy).toBe('locked');
+    expect((await flush(dir, CONFIG, deps({ clock: { t: BASE + 601_000 } }).d)).sent).toBe(1);
+  });
+});

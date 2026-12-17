@@ -348,7 +348,7 @@ function abandoned(lock, deps) {
 // 죽은 주인은 풀 수 없으므로, 표식을 가진 프로세스가 내용을 다시 확인하고 지우는 사이에 그 파일이
 // 다른 것으로 바뀌지 않는다. 남이 새로 건 잠금은 옮기지도 지우지도 않는다(검수 K-01).
 // 표식에는 주인을 적는다. 지우는 데 실패하면 내 표식을 치우고, 표식 주인이 죽었으면(10초 넘었고
-// 프로세스가 없음, 또는 10분 넘음) 다음 단계 표식(-1, -2 …)을 wx로 먼저 만든 한 프로세스가 넘겨받는다(검수 L-01).
+// 프로세스가 없음. 주인을 읽을 수 없으면 10분) 다음 단계 표식(-1, -2 …)을 wx로 먼저 만든 한 프로세스가 넘겨받는다(검수 L-01·M-01).
 const MARKER_MAX_AGE_MS = 10 * 60 * 1000;
 const MARKER_STEPS = 5;
 
@@ -378,7 +378,11 @@ function takeMarker(base, mine, deps) {
     } catch {
       pid = null;
     }
-    if (age <= MARKER_MAX_AGE_MS && typeof pid === 'number' && deps.pidAlive(pid)) return null;
+    // 주인이 살아 있으면 시간과 관계없이 넘겨받지 않는다(멈췄다 재개한 주인이 남의 것을 지우지 않게, 검수 M-01).
+    // 주인을 읽을 수 없는 표식만 10분 뒤 넘겨받는다.
+    if (typeof pid === 'number') {
+      if (deps.pidAlive(pid)) return null;
+    } else if (age <= MARKER_MAX_AGE_MS) return null;
     // 주인이 죽은 표식: 다음 단계로 넘겨받기를 시도한다(지우지 않으므로 다른 넘겨받기와 겹치지 않음)
   }
   return null;

@@ -77,3 +77,15 @@ codex resume --help | Select-Object -First 10
 - 보내지 못한 이벤트 수: `node "$env:LOCALAPPDATA\BinyAI\aidash-report.cjs" --status`
 - 지금 바로 보내기: `node "$env:LOCALAPPDATA\BinyAI\aidash-report.cjs" --flush`
 - 토큰을 폐기했거나 서버가 401을 돌려주면 전송을 멈춥니다. 새 토큰으로 설치를 다시 실행하세요.
+
+## 전송이 계속 멈춰 있을 때 (드문 경우)
+
+`--status`의 "보내지 못한 이벤트" 수가 hook이 와도 계속 줄지 않으면, 전송 잠금이 풀리지 않은 것일 수 있습니다. 이 경우 자동으로 풀리지 않습니다.
+
+1. 세 도구를 모두 닫고, 실행 중인 보고 프로그램이 없는지 확인합니다.
+   - 확인: `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*aidash-report*'`
+   - 아무것도 나오지 않아야 합니다.
+2. 잠금 파일만 지웁니다. **대기열(`queue`) 폴더와 그 안의 파일은 지우지 않습니다.**
+   - `Remove-Item "$env:LOCALAPPDATA\BinyAI\flush.lock*"`
+3. 수동으로 보냅니다: `node "$env:LOCALAPPDATA\BinyAI\aidash-report.cjs" --flush`
+4. `--status`로 "보내지 못한 이벤트" 수가 줄었는지 확인합니다.
