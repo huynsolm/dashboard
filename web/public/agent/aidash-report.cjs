@@ -310,6 +310,10 @@ function normalizeRemote(url) {
 }
 
 const lockPath = (dir) => path.join(dir, 'flush.lock');
+// 테스트가 파일 오류(EBUSY 등)를 넣을 수 있게 fs 함수 일부를 deps.fs로 바꿀 수 있다
+const op = (deps, name) => (deps && deps.fs && deps.fs[name]) || fs[name];
+const BUSY = ['EPERM', 'EBUSY', 'EACCES'];
+const GUARD_STALE_MS = 10 * 1000;
 const hook = (deps, name) => deps.hooks && typeof deps.hooks[name] === 'function' && deps.hooks[name]();
 const setMtime = (file, ms) => fs.utimesSync(file, ms / 1000, ms / 1000);
 
@@ -323,6 +327,19 @@ function lockOwner(dir) {
 
 function isStale(file, deps) {
   return deps.now() - fs.statSync(file).mtimeMs > LOCK_STALE_MS;
+}
+
+// 수정 시각이 60초 넘게 그대로이고, 주인이 죽었거나 내용을 읽을 수 없는 잠금
+function abandoned(lock, deps) {
+  if (!isStale(lock, deps)) return false;
+  let pid = null;
+  try {
+    pid = JSON.parse(fs.readFileSync(lock, 'utf8')).pid;
+  } catch (e) {
+    if (e.code === 'ENOENT') throw e;
+    pid = null; // 비었거나 깨짐: 오래됐으므로 버려진 것
+  }
+  return !(typeof pid === 'number' && deps.pidAlive(pid));
 }
 
 // 잠금: 내용을 다 쓴 임시 파일을 link로 건다(이미 있으면 실패 = 원자적).
@@ -343,30 +360,48 @@ function acquireLock(dir, deps) {
         if (e.code !== 'EEXIST') throw e;
       }
       try {
-        if (!isStale(lock, deps)) return null;
-        let pid = null;
+        if (!abandoned(lock, deps)) return null;
+        hook(deps, 'beforeReclaim');
+        // 회수는 별도 배타 잠금 안에서만 한다. 판단과 이동 사이에 다른 프로세스가 회수해
+        // 새로 건 잠금을 옮기는 일을 막는다(검수 I-02).
+        const guard = `${lock}.reclaim`;
         try {
-          pid = JSON.parse(fs.readFileSync(lock, 'utf8')).pid;
-        } catch {
-          pid = null; // 비었거나 깨짐: 오래됐으므로 버려진 것
-        }
-        if (typeof pid === 'number' && deps.pidAlive(pid)) return null;
-        const stale = `${lock}.stale-${owner}`;
-        fs.renameSync(lock, stale); // 동시에 회수해도 한 프로세스만 성공
-        hook(deps, 'afterReclaimRename');
-        if (isStale(stale, deps)) {
-          fs.unlinkSync(stale);
-        } else {
-          // 그 사이 다른 프로세스가 새로 건 잠금을 옮겼다: 되돌리고 물러난다
+          fs.writeFileSync(guard, owner, { flag: 'wx' });
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+          // 회수 중에 죽은 프로세스의 것이면 치운다. 이번에는 물러나고 다음 전송이 다시 시도한다.
           try {
-            fs.linkSync(stale, lock);
+            if (deps.now() - fs.statSync(guard).mtimeMs > GUARD_STALE_MS) fs.unlinkSync(guard);
           } catch {
-            // 이미 다른 잠금이 있으면 원래 주인은 소유 확인에서 멈춘다
+            // 이미 없음
           }
-          fs.unlinkSync(stale);
           return null;
         }
+        try {
+          if (!abandoned(lock, deps)) return null; // 배타 잠금 안에서 다시 확인
+          const stale = `${lock}.stale-${owner}`;
+          op(deps, 'renameSync')(lock, stale);
+          hook(deps, 'afterReclaimRename');
+          if (isStale(stale, deps)) {
+            fs.unlinkSync(stale);
+          } else {
+            try {
+              fs.linkSync(stale, lock);
+            } catch {
+              // 이미 다른 잠금이 있으면 원래 주인은 소유 확인에서 멈춘다
+            }
+            fs.unlinkSync(stale);
+            return null;
+          }
+        } finally {
+          try {
+            fs.unlinkSync(guard);
+          } catch {
+            // 없음
+          }
+        }
       } catch (e) {
+        if (BUSY.includes(e.code)) return null; // Windows에서 다른 프로세스가 잠금 파일을 잡고 있음: 경합으로 본다
         if (e.code !== 'ENOENT') throw e; // 다른 프로세스가 먼저 치움: 다시 시도
       }
     }
@@ -429,6 +464,19 @@ const unlinkQuiet = (file) => {
   }
 };
 
+// 보낸(또는 버릴) 대기열 파일을 지운다. 이미 없으면 성공, 지우지 못하면 false.
+function removeQueued(deps, file) {
+  try {
+    op(deps, 'unlinkSync')(file);
+    return true;
+  } catch (e) {
+    return e.code === 'ENOENT';
+  }
+}
+
+// 원격 주소로 읽을 수 있는 형식만(scheme://... 또는 [user@]host:path). 상대 경로는 보내지 않는다(검수 I-08).
+const looksLikeRemote = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(?:[^@/\s]+@)?[A-Za-z0-9.-]+:(?!\/\/)/.test(s);
+
 function gitInfo(deps, cwd, cache) {
   if (cache.has(cwd)) return cache.get(cwd);
   const run = (args) => {
@@ -441,7 +489,7 @@ function gitInfo(deps, cwd, cache) {
   };
   const info = {};
   const r = run(['remote', 'get-url', 'origin']);
-  const remote = r ? normalizeRemote(r) : null;
+  const remote = r && looksLikeRemote(r) ? normalizeRemote(r) : null;
   if (remote) info.remote = remote;
   const b = run(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (b && b !== 'HEAD') info.branch = b.slice(0, 200);
@@ -471,13 +519,13 @@ async function flush(dir, config, deps) {
   const owner = acquireLock(dir, deps);
   if (!owner) return { ...result, stoppedBy: 'locked' };
   const q = path.join(dir, 'queue');
-  const cache = new Map();
   let rounds = 0;
   try {
     while (rounds < MAX_ROUNDS && result.stoppedBy === null) {
       let files = listQueue(dir);
       if (files.length === 0) break;
       rounds++;
+      const cache = new Map(); // 바퀴마다 새로: 전송 중에 바뀐 브랜치를 다음 이벤트에 반영(검수 I-06)
       if (files.length > QUEUE_MAX) {
         const over = files.slice(0, files.length - QUEUE_MAX);
         for (const f of over) unlinkQuiet(path.join(q, f));
@@ -489,12 +537,24 @@ async function flush(dir, config, deps) {
         const batch = [];
         for (const f of files.slice(i, i + BATCH)) {
           const file = path.join(q, f);
+          let text;
+          try {
+            text = op(deps, 'readFileSync')(file, 'utf8');
+          } catch (e) {
+            if (e.code === 'ENOENT') continue; // 다른 전송 프로세스가 보냈음
+            result.stoppedBy = 'retry'; // 지금 읽을 수 없을 뿐: 버리지 않고 다음에 다시
+            log(dir, `대기열 파일을 읽지 못해 멈춤(${e.code}). 다음 hook 때 다시 보냄`);
+            break;
+          }
           let item;
           try {
-            item = JSON.parse(fs.readFileSync(file, 'utf8'));
-          } catch (e) {
-            if (e.code === 'ENOENT') continue;
-            unlinkQuiet(file);
+            item = JSON.parse(text);
+          } catch {
+            if (!removeQueued(deps, file)) {
+              result.stoppedBy = 'retry';
+              log(dir, '깨진 대기열 파일을 지우지 못해 멈춤');
+              break;
+            }
             result.dropped++;
             log(dir, `읽을 수 없는 대기열 파일을 버림: ${f}`);
             continue;
@@ -530,13 +590,17 @@ async function flush(dir, config, deps) {
             return result;
           }
           const code = await sendOne(config, deps, item);
-          if (code === 200 || code === 202) {
-            unlinkQuiet(file);
-            result.sent++;
-          } else if (code === 400) {
-            unlinkQuiet(file);
-            result.dropped++;
-            log(dir, `서버가 이벤트를 거절함(400): ${item.tool} ${item.event}`);
+          if (code === 200 || code === 202 || code === 400) {
+            if (code === 400) {
+              result.dropped++;
+              log(dir, `서버가 이벤트를 거절함(400): ${item.tool} ${item.event}`);
+            } else result.sent++;
+            // 지우지 못한 파일을 다시 보내며 도는 일을 막는다. 후속 전송도 띄우지 않는다(검수 I-03).
+            if (!removeQueued(deps, file)) {
+              result.stoppedBy = 'retry';
+              log(dir, '보낸 이벤트 파일을 지우지 못해 멈춤. 다음 hook 때 다시 확인함');
+              break;
+            }
           } else if (code === 401) {
             result.stoppedBy = 401;
             log(dir, '토큰이 폐기되었거나 올바르지 않음(401). 설정 화면에서 기기를 확인하고 다시 설치하세요');
@@ -639,7 +703,8 @@ function validShape(shape, root) {
   if (shape === 'antigravity') {
     const g = root[AG_GROUP];
     if (g === undefined) return true;
-    return isObj(g) && Object.values(g).every(handlersOk);
+    // Antigravity 화면에서 묶음을 끄고 켜면 enabled 불리언이 생긴다(검수 A-I-01)
+    return isObj(g) && Object.entries(g).every(([k, v]) => (k === 'enabled' ? typeof v === 'boolean' : handlersOk(v)));
   }
   if (root.hooks === undefined) return true;
   if (!isObj(root.hooks)) return false;
@@ -666,28 +731,34 @@ function mergeInstall(def, root, scriptPath) {
     if (!Array.isArray(container[ev.name])) container[ev.name] = [];
     const arr = container[ev.name];
     let found = false;
+    let moved = false;
+    const emptied = new Set(); // 우리가 항목을 빼서 비게 된 묶음만 지운다(사용자의 빈 묶음은 남김)
     for (const { list, group } of handlerLists(shape, container, ev.name)) {
       for (let i = list.length - 1; i >= 0; i--) {
         const kind = isOurs(list[i].command, def.slug, ev.name);
         if (kind === 'modified') notes.push(`${ev.name}: 사용자가 고친 BINY 항목은 그대로 둡니다`);
         if (kind !== 'exact') continue;
-        if (found) {
-          list.splice(i, 1); // 중복 제거
+        const wrongMatcher = !!group && ev.matcher !== undefined && group.matcher !== ev.matcher;
+        if (found || (wrongMatcher && list.length > 1)) {
+          // 중복이거나, 사용자 항목과 같은 묶음에 있어 matcher를 바꿀 수 없음: 빼서 따로 넣는다
+          list.splice(i, 1);
+          if (group) emptied.add(group);
+          if (!found) moved = true;
           continue;
         }
         found = true;
-        if (JSON.stringify(list[i]) !== JSON.stringify(handler)) changes.push(`${ev.name} 갱신`);
+        if (JSON.stringify(list[i]) !== JSON.stringify(handler) || wrongMatcher) changes.push(`${ev.name} 갱신`);
         list[i] = handler;
-        if (group && ev.matcher !== undefined) group.matcher = ev.matcher;
+        if (wrongMatcher) group.matcher = ev.matcher; // 우리 항목만 있는 묶음
       }
     }
     if (shape !== 'antigravity') {
-      for (let i = arr.length - 1; i >= 0; i--) if (arr[i].hooks.length === 0) arr.splice(i, 1);
+      for (let i = arr.length - 1; i >= 0; i--) if (emptied.has(arr[i]) && arr[i].hooks.length === 0) arr.splice(i, 1);
     }
     if (!found) {
       if (shape === 'antigravity') arr.push(handler);
       else arr.push(ev.matcher !== undefined ? { matcher: ev.matcher, hooks: [handler] } : { hooks: [handler] });
-      changes.push(`${ev.name} 추가`);
+      changes.push(moved ? `${ev.name} 갱신` : `${ev.name} 추가`);
     }
   }
   return { changes, notes: [...new Set(notes)] };
@@ -722,7 +793,8 @@ function mergeUninstall(shape, tool, root, original) {
     }
     if (arr.length === 0 && !(isObj(origContainer) && Array.isArray(origContainer[event]))) delete container[event];
   }
-  if (removed > 0 && origContainer === undefined && Object.keys(container).length === 0) {
+  const left = Object.keys(container).filter((k) => !(shape === 'antigravity' && k === 'enabled'));
+  if (removed > 0 && origContainer === undefined && left.length === 0) {
     if (shape === 'antigravity') delete root[AG_GROUP];
     else delete root.hooks;
   }
@@ -768,12 +840,17 @@ function stamp(d) {
   return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
 }
 
+// 기록이 깨졌으면 "설치한 것 없음"으로 보지 않고 멈춘다. 아니면 제거가 hook을 남긴 채 파일만 지운다(검수 I-05).
 function readState(appDirPath) {
+  const buf = readFileOrNull(path.join(appDirPath, 'install-state.json'));
+  if (buf === null) return { tools: {} };
   try {
-    return JSON.parse(fs.readFileSync(path.join(appDirPath, 'install-state.json'), 'utf8'));
+    const st = JSON.parse(buf.toString('utf8'));
+    if (isObj(st) && isObj(st.tools)) return st;
   } catch {
-    return { tools: {} };
+    // 아래에서 알림
   }
+  throw new Error(`install-state.json을 읽을 수 없습니다(${path.join(appDirPath, 'install-state.json')}). 설정 파일은 그대로 두었습니다. backup 폴더의 원본을 확인하세요`);
 }
 
 function assertUnchanged(plan) {
@@ -781,7 +858,8 @@ function assertUnchanged(plan) {
   if ((buf ? sha256(buf) : null) !== plan.sha256) throw new Error(`설정 파일이 바뀌었습니다: ${plan.path}`);
 }
 
-function applyInstall(plans, appDirPath, now) {
+// 도구마다 설정을 바꾸기 전에 설치 기록부터 저장한다. 중간에 실패해도 이미 바꾼 도구는 제거할 수 있다.
+function applyInstall(plans, appDirPath, now, write = writeAtomic) {
   const todo = plans.filter((p) => p.status === 'change');
   for (const plan of todo) assertUnchanged(plan);
   fs.mkdirSync(appDirPath, { recursive: true });
@@ -797,11 +875,13 @@ function applyInstall(plans, appDirPath, now) {
       backup = name;
     }
     const key = planKey(plan.tool, plan.path);
-    if (!state.tools[key]) state.tools[key] = { tool: plan.tool, path: plan.path, existed: plan.before !== null, backup };
+    if (!state.tools[key]) {
+      state.tools[key] = { tool: plan.tool, path: plan.path, existed: plan.before !== null, backup };
+      writeAtomic(path.join(appDirPath, 'install-state.json'), toText(state));
+    }
     fs.mkdirSync(path.dirname(plan.path), { recursive: true });
-    writeAtomic(plan.path, plan.after);
+    write(plan.path, plan.after);
   }
-  writeAtomic(path.join(appDirPath, 'install-state.json'), toText(state));
 }
 
 function planUninstall(appDirPath) {
@@ -846,11 +926,19 @@ function applyUninstall(plans) {
   }
 }
 
-function verifyUninstall(appDirPath) {
+const countOurs = (buf) => (buf ? (buf.toString('utf8').match(/--biny-ai /g) || []).length : 0);
+
+// extra: 기록에 없더라도 확인할 지금의 설정 경로들([{ tool, path }]). 남은 항목만 센다.
+function verifyUninstall(appDirPath, extra = []) {
   const state = readState(appDirPath);
+  const recorded = new Set(Object.values(state.tools).map((rec) => rec.path));
+  const others = extra
+    .filter((x) => !recorded.has(x.path))
+    .map((x) => ({ tool: x.tool, sameAsBackup: null, remaining: countOurs(readFileOrNull(x.path)) }))
+    .filter((x) => x.remaining > 0);
   return Object.values(state.tools).map((rec) => {
     const buf = readFileOrNull(rec.path);
-    const remaining = buf ? (buf.toString('utf8').match(/--biny-ai /g) || []).length : 0;
+    const remaining = countOurs(buf);
     let same;
     if (!rec.existed) same = buf === null;
     else {
@@ -862,7 +950,7 @@ function verifyUninstall(appDirPath) {
       }
     }
     return { tool: rec.tool, sameAsBackup: same, remaining };
-  });
+  }).concat(others);
 }
 
 function sortKeys(v) {
@@ -928,12 +1016,17 @@ function cliUninstall(dir, args) {
   return 0;
 }
 
+// 남은 BINY 항목이 하나라도 있으면 1(제거 스크립트가 보고 프로그램과 설치 기록을 지우지 않는다)
 function cliVerify(dir) {
-  for (const r of verifyUninstall(dir)) {
+  const current = TOOLS.map((def) => ({ tool: def.slug, path: def.configPath(os.homedir(), process.env) }));
+  const results = verifyUninstall(dir, current);
+  for (const r of results) {
     const def = toolDef(r.tool);
-    console.log(`${def ? def.name : r.tool}: 원본과 ${r.sameAsBackup ? '같음' : '다름'}, 남은 BINY 항목 ${r.remaining}개`);
+    const name = def ? def.name : r.tool;
+    if (r.sameAsBackup === null) console.log(`${name}: 설치 기록에 없는 설정 파일, 남은 BINY 항목 ${r.remaining}개`);
+    else console.log(`${name}: 원본과 ${r.sameAsBackup ? '같음' : '다름'}, 남은 BINY 항목 ${r.remaining}개`);
   }
-  return 0;
+  return results.some((r) => r.remaining > 0) ? 1 : 0;
 }
 
 function finishHook() {

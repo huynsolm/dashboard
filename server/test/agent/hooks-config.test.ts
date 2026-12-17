@@ -227,8 +227,60 @@ test('apply refuses a file changed after planning', () => {
 });
 
 describe('command line', () => {
+  // 개발자 PC의 CODEX_HOME·CLAUDE_CONFIG_DIR가 실제 설정을 가리키지 않게, 모두 임시 home 안으로 고정한다
   const cli = (args: string[], home: string, app: string) =>
-    spawnSync(process.execPath, [SCRIPT, ...args], { env: { ...process.env, HOME: home, USERPROFILE: home, BINY_AI_DIR: app }, encoding: 'utf8' });
+    spawnSync(process.execPath, [SCRIPT, ...args], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, BINY_AI_DIR: app, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude') },
+      encoding: 'utf8',
+    });
+
+  test('a CODEX_HOME or CLAUDE_CONFIG_DIR outside the test home is never touched', () => {
+    const outside = tempDir('biny-real-');
+    for (const d of ['codex', 'claude']) mkdirSync(join(outside, d));
+    writeFileSync(join(outside, 'codex', 'hooks.json'), '{}');
+    writeFileSync(join(outside, 'claude', 'settings.json'), '{}');
+    const saved = { c: process.env.CODEX_HOME, l: process.env.CLAUDE_CONFIG_DIR };
+    process.env.CODEX_HOME = join(outside, 'codex');
+    process.env.CLAUDE_CONFIG_DIR = join(outside, 'claude');
+    try {
+      const { home, app } = setup(['.claude', '.codex']);
+      cli(['--install-hooks', '--dry-run'], home, app);
+      expect(cli(['--install-hooks'], home, app).status).toBe(0);
+      expect(readFileSync(join(outside, 'codex', 'hooks.json'), 'utf8')).toBe('{}');
+      expect(readFileSync(join(outside, 'claude', 'settings.json'), 'utf8')).toBe('{}');
+      expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(true);
+    } finally {
+      if (saved.c === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = saved.c;
+      if (saved.l === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = saved.l;
+    }
+  });
+
+  test('--verify-uninstall fails while BINY hooks remain, even without install-state', () => {
+    const { home, app } = setup();
+    cli(['--install-hooks', '--dry-run'], home, app);
+    cli(['--install-hooks'], home, app);
+    expect(cli(['--verify-uninstall'], home, app).status).toBe(1);
+    const state = readFileSync(join(app, 'install-state.json'));
+    writeFileSync(join(app, 'install-state.json'), '{"tools":{}}');
+    expect(cli(['--verify-uninstall'], home, app).status).toBe(1);
+    writeFileSync(join(app, 'install-state.json'), state);
+    expect(cli(['--uninstall-hooks'], home, app).status).toBe(0);
+    expect(cli(['--verify-uninstall'], home, app).status).toBe(0);
+  });
+
+  test('a broken install-state.json stops uninstall instead of finding nothing', () => {
+    const { home, app } = setup();
+    cli(['--install-hooks', '--dry-run'], home, app);
+    cli(['--install-hooks'], home, app);
+    writeFileSync(join(app, 'install-state.json'), '{"tools":');
+    const before = readFileSync(claudePath(home), 'utf8');
+    const r = cli(['--uninstall-hooks'], home, app);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('install-state.json');
+    expect(readFileSync(claudePath(home), 'utf8')).toBe(before);
+  });
 
   test('dry-run changes nothing and shows only commands', () => {
     const { home, app } = setup();
@@ -283,5 +335,55 @@ describe('command line', () => {
     expect(r.stdout).toContain('Claude Code');
     expect(r.stdout).toContain('같음');
     expect(r.stdout).not.toContain('secret-model-name');
+  });
+});
+
+describe('review fixes', () => {
+  test('install keeps a user empty hook group, and uninstall leaves it too', () => {
+    const { home, app } = setup();
+    const empty = { matcher: 'x', hooks: [] };
+    writeFileSync(claudePath(home), JSON.stringify({ hooks: { Stop: [empty] } }));
+    install(home, app);
+    expect(readJson(claudePath(home)).hooks.Stop[0]).toEqual(empty);
+    uninstall(app);
+    expect(readJson(claudePath(home))).toEqual({ hooks: { Stop: [empty] } });
+  });
+
+  test('a group shared with user hooks keeps its matcher; ours moves to its own group', () => {
+    const { home, app } = setup();
+    const user = { type: 'command', command: 'echo mine' };
+    const ours = { type: 'command', command: hookCommand(SCRIPT_PATH, 'claude-code', 'Notification'), timeout: 5 };
+    writeFileSync(claudePath(home), JSON.stringify({ hooks: { Notification: [{ matcher: 'idle_prompt', hooks: [user, ours] }] } }));
+    const plans = install(home, app);
+    const groups = readJson(claudePath(home)).hooks.Notification;
+    expect(groups[0]).toEqual({ matcher: 'idle_prompt', hooks: [user] });
+    expect(groups[1]).toEqual({ matcher: 'permission_prompt', hooks: [ours] });
+    expect(byTool(plans, 'claude-code').changes).toContain('Notification 갱신');
+  });
+
+  test('a write failure part way keeps the record of tools already changed', () => {
+    const { home, app } = setup(['.claude', '.codex']);
+    const plans = planInstall(home, {}, SCRIPT_PATH);
+    const failing = (file: string, text: string) => {
+      if (file.includes('.codex')) throw new Error('disk full');
+      writeFileSync(file, text);
+    };
+    expect(() => applyInstall(plans, app, NOW, failing)).toThrow('disk full');
+    const tools = Object.values<any>(readJson(join(app, 'install-state.json')).tools).map((r) => r.tool);
+    expect(tools).toContain('claude-code');
+    uninstall(app);
+    expect(existsSync(claudePath(home))).toBe(false);
+  });
+
+  test('Antigravity group with an enabled flag is valid and is removed when only the flag is left', () => {
+    const { home, app } = setup(['.gemini/config']);
+    const p = join(home, '.gemini', 'config', 'hooks.json');
+    install(home, app);
+    const cur = readJson(p);
+    cur['biny-ai'].enabled = false;
+    writeFileSync(p, JSON.stringify(cur));
+    expect(byTool(planInstall(home, {}, SCRIPT_PATH), 'antigravity').status).toBe('unchanged');
+    uninstall(app);
+    expect(existsSync(p)).toBe(false);
   });
 });

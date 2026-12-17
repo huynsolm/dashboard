@@ -63,3 +63,30 @@ test('uninstall.ps1 removes hooks before files', () => {
 test('both scripts start with a UTF-8 BOM for Windows PowerShell 5.1', () => {
   for (const f of ['install.ps1', 'uninstall.ps1']) expect([...bytes(f).subarray(0, 3)], f).toEqual([0xef, 0xbb, 0xbf]);
 });
+
+test('install.ps1 writes the token into a fresh file whose own ACL is checked', () => {
+  const s = text('install.ps1');
+  for (const needle of ['ReparsePoint', '[IO.File]::Move(', 'Test-OnlyMe $configTemp', 'Test-OnlyMe $configPath', 'Remove-Item -LiteralPath $configPath'])
+    expect(s, needle).toContain(needle);
+  // 임시 파일은 실패해도 지운다
+  expect(s).toMatch(/finally \{[\s\S]*Test-Path -LiteralPath \$temp[\s\S]*Test-Path -LiteralPath \$configTemp/);
+});
+
+test('external commands go through Invoke-Native so stderr does not become a Stop error', () => {
+  for (const f of ['install.ps1', 'uninstall.ps1']) {
+    const s = text(f);
+    expect(s, f).toContain('function Invoke-Native');
+    for (const line of s.split('\n')) {
+      if (/^\s*#/.test(line) || line.includes('Write-Host') || line.includes('Invoke-Native')) continue;
+      expect(line, `${f}: ${line.trim()}`).not.toMatch(/(^|[;{(]\s*|=\s*)(& node|node -v|icacls |git --version|cmd \/c)/);
+    }
+  }
+});
+
+test('uninstall.ps1 keeps the program and record when hooks remain', () => {
+  const s = text('uninstall.ps1');
+  const verify = s.indexOf('--verify-uninstall');
+  const removal = s.indexOf("'aidash-report.cjs', 'install-state.json'");
+  expect(verify).toBeGreaterThan(0);
+  expect(s.slice(verify, removal)).toContain('$LASTEXITCODE -ne 0');
+});

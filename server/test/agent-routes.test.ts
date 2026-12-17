@@ -79,6 +79,16 @@ describe('device of each event', () => {
     expect(getTaskRow(db, 2)?.device_name).toBe('회사 PC');
   });
 
+  test('a late event from an old device does not take the task back', async () => {
+    const { a, b, post, db } = setup();
+    const at = (s: number) => new Date(T0.getTime() - 60_000 + s * 1000).toISOString(); // 미래 시각은 서버가 받은 시각으로 바꾸므로 과거로
+    await post(a.token, { event: 'UserPromptSubmit', at: at(1) });
+    await post(b.token, { event: 'UserPromptSubmit', at: at(3) });
+    await post(a.token, { event: 'Stop', at: at(2) }); // 오프라인이던 A가 뒤늦게 보냄
+    expect(getTaskRow(db, 1)?.device_name).toBe('회사 PC');
+    expect((db.prepare('select device_id from agent_sessions').get() as { device_id: number }).device_id).toBe(b.id);
+  });
+
   test('older tasks without device events fall back to the session device', () => {
     const { a, db } = setup();
     db.prepare("insert into agent_sessions(tool, external_id, device_id, started_at, last_event_at) values('codex', 'old', ?, 'x', 'x')").run(a.id);

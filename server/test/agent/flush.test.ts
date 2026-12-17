@@ -1,6 +1,6 @@
 import { test, expect, describe } from 'vitest';
 import { readdirSync, readFileSync, writeFileSync, existsSync, utimesSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { agent, CONFIG, tempDir } from './helpers.js';
 import { normalizeRemote as serverNormalize } from '../../src/projects/remote.js';
 
@@ -27,7 +27,7 @@ const queued = (dir: string) => (existsSync(join(dir, 'queue')) ? readdirSync(jo
 const readQ = (dir: string, f: string) => JSON.parse(readFileSync(join(dir, 'queue', f), 'utf8'));
 
 type Req = { url: string; headers: Record<string, string>; body: any };
-function deps(opts: { codes?: (number | 'throw')[]; onFetch?: (n: number) => void; git?: (cwd: string, args: string[]) => string | null; clock?: { t: number }; pidAlive?: boolean; owner?: string; hooks?: any } = {}) {
+function deps(opts: { codes?: (number | 'throw')[]; onFetch?: (n: number) => void; git?: (cwd: string, args: string[]) => string | null; clock?: { t: number }; pidAlive?: boolean; owner?: string; hooks?: any; fs?: any } = {}) {
   const reqs: Req[] = [];
   const clock = opts.clock ?? { t: BASE };
   const followUps: number[] = [];
@@ -49,6 +49,7 @@ function deps(opts: { codes?: (number | 'throw')[]; onFetch?: (n: number) => voi
     ownerId: () => opts.owner ?? 'me',
     spawnFollowUp: () => followUps.push(1),
     hooks: opts.hooks ?? {},
+    ...(opts.fs ? { fs: opts.fs } : {}),
   };
   return { d, reqs, followUps, gitCalls, clock };
 }
@@ -346,5 +347,98 @@ describe('잠금', () => {
     expect(existsSync(join(dir, 'flush.lock'))).toBe(true);
     releaseLock(dir, 'mine');
     expect(existsSync(join(dir, 'flush.lock'))).toBe(false);
+  });
+});
+
+const errno = (code: string) => Object.assign(new Error(code), { code });
+
+describe('review fixes', () => {
+  test('a reclaimer that lost the race leaves the new lock alone', () => {
+    const dir = tempDir();
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    let b: string | null = 'unset';
+    let c: string | null = 'unset';
+    const a = acquireLock(
+      dir,
+      deps({
+        owner: 'A',
+        hooks: {
+          // A가 오래된 잠금이라고 판단한 직후 B가 먼저 회수하고, A가 옮기는 틈에 C가 노린다
+          beforeReclaim: () => b === 'unset' && (b = acquireLock(dir, deps({ owner: 'B' }).d)),
+          afterReclaimRename: () => c === 'unset' && (c = acquireLock(dir, deps({ owner: 'C' }).d)),
+        },
+      }).d,
+    );
+    expect(b).toBe('B');
+    expect(a).toBeNull();
+    expect(c).toBe('unset');
+    expect(JSON.parse(readFileSync(join(dir, 'flush.lock'), 'utf8')).owner).toBe('B');
+  });
+
+  test('a busy lock file during reclaim is contention, not a crash', () => {
+    const dir = tempDir();
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    const fsx = { renameSync: () => { throw errno('EPERM'); } };
+    expect(acquireLock(dir, deps({ owner: 'A', fs: fsx }).d)).toBeNull();
+  });
+
+  test('a sent file that cannot be deleted stops the run without resending or a follow-up', async () => {
+    const dir = tempDir();
+    const f = put(dir);
+    const fsx = { unlinkSync: (p: string) => { if (p.includes(join('queue', ''))) throw errno('EBUSY'); } };
+    const { d, reqs, followUps } = deps({ fs: fsx });
+    const r = await flush(dir, CONFIG, d);
+    expect(r).toMatchObject({ sent: 1, stoppedBy: 'retry' });
+    expect(reqs).toHaveLength(1);
+    expect(followUps).toEqual([]);
+    expect(queued(dir)).toEqual([basename(f)]);
+  });
+
+  test('a queue file that cannot be read now is kept, not dropped', async () => {
+    const dir = tempDir();
+    const f = put(dir);
+    const fsx = { readFileSync: (p: string, enc: any) => { if (String(p).includes(join('queue', ''))) throw errno('EBUSY'); return readFileSync(p, enc); } };
+    const { d, reqs } = deps({ fs: fsx });
+    const r = await flush(dir, CONFIG, d);
+    expect(r).toMatchObject({ dropped: 0, stoppedBy: 'retry' });
+    expect(reqs).toHaveLength(0);
+    expect(queued(dir)).toEqual([basename(f)]);
+  });
+
+  test('broken JSON in the queue is still dropped', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'queue'), { recursive: true });
+    writeFileSync(join(dir, 'queue', '0000000000001-00000000000000000001-x.json'), '{"eventId":');
+    const r = await flush(dir, CONFIG, deps().d);
+    expect(r.dropped).toBe(1);
+    expect(queued(dir)).toEqual([]);
+  });
+
+  test('a branch switch between rounds reaches the next event', async () => {
+    const dir = tempDir();
+    put(dir);
+    let branch = 'feat/a';
+    const { d, reqs } = deps({
+      git: (_cwd, args) => (args[0] === 'rev-parse' ? branch : null),
+      onFetch: (n) => {
+        if (n !== 1) return;
+        branch = 'feat/b';
+        put(dir);
+      },
+    });
+    await flush(dir, CONFIG, d);
+    expect(reqs.map((r) => r.body.branch)).toEqual(['feat/a', 'feat/b']);
+  });
+
+  test('a relative path that looks like a host is not sent as a remote', async () => {
+    const dir = tempDir();
+    put(dir);
+    const { d, reqs } = deps({ git: (_cwd, args) => (args[0] === 'remote' ? 'folder.local/team/repository' : 'main') });
+    await flush(dir, CONFIG, d);
+    expect(reqs[0].body).not.toHaveProperty('remote');
+    const ok = deps({ git: (_cwd, args) => (args[0] === 'remote' ? 'git@github.com:a/b.git' : 'main') });
+    put(dir);
+    await flush(dir, CONFIG, ok.d);
+    expect(ok.reqs[0].body.remote).toBe('github.com/a/b');
   });
 });

@@ -10,9 +10,9 @@ irm https://ai.biny.cloud/agent/install.ps1 -OutFile $env:TEMP\biny-install.ps1;
 
 이 파일은 세 파일과 같은 커밋에서 바뀝니다. 테스트(`server/test/agent/scripts.test.ts`)와 이미지 빌드의 스모크 검사가 값이 맞는지 확인합니다.
 
-`a4ffef2a8872801b5808ee7d5b73d2a2946db7c766ff59f3b5999701188907fd`  aidash-report.cjs
+`cfe5afe408f92ccce6f3f18be2d83fd898cde6d9c0bd133411b1803c79485bf6`  aidash-report.cjs
 
-`f7fa8fbacdfe21c8fa2f86770dff03bf37f02717bf42f7967231d5655dbdeef9`  install.ps1
+`8c341a139328a2e8c2bddbd6efe7a06122255a2cbba9407ffc099df9002577ec`  install.ps1
 
-`389bfd0727afa0c166c61d16519b70a4360fbbb4c7e8e0cae70e82b63a63b2ae`  uninstall.ps1
+`f4facbd1709741b18a5fdec8e5147fba5430d00f9cbddaf8c97147ead4427b6f`  uninstall.ps1
 
