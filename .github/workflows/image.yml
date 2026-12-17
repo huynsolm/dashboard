@@ -58,6 +58,11 @@ jobs:
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3080/api/health >/dev/null 2>&1 && break; sleep 1; done
           curl -fsS http://127.0.0.1:3080/api/health | grep -q '"ok":true'
           curl -fsS http://127.0.0.1:3080/ | grep -qi '<!doctype html'
+          # 컨테이너가 내주는 PC 보고 프로그램 파일이 docs/agent-checksums.md와 같은지
+          for f in aidash-report.cjs install.ps1 uninstall.ps1; do
+            got=$(curl -fsS "http://127.0.0.1:3080/agent/$f" | sha256sum | cut -d' ' -f1)
+            grep -qx "\`$got\`  $f" docs/agent-checksums.md || { echo "agent file hash mismatch: $f"; exit 1; }
+          done
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/api/me)" = 401
           # 관리자 등록(argon2) → 2단계 인증 설정 → 실제 로그인
           printf 'smoke-password-1234\nsmoke-password-1234\n' | docker exec -i smoke node server/dist/auth/cli.js set-password

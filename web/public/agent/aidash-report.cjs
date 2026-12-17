@@ -894,7 +894,9 @@ function cliInstall(dir, args) {
   let plans = planInstall(os.homedir(), process.env, path.resolve(__filename));
   if (only) plans = plans.filter((p) => only.includes(p.tool));
   if (dry) {
-    printPlans(plans);
+    // --json: 설치 스크립트가 도구마다 물어보려고 쓰는 목록. 설정 내용은 들어 있지 않다.
+    if (args.includes('--json')) console.log(JSON.stringify(plans.map(({ tool, name, path: p, status, changes, notes }) => ({ tool, name, path: p, status, changes, notes }))));
+    else printPlans(plans);
     fs.mkdirSync(dir, { recursive: true });
     writeAtomic(pendingPath, toText(Object.fromEntries(plans.map((p) => [planKey(p.tool, p.path), p.sha256]))));
     return 0;

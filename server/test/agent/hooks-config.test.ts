@@ -241,6 +241,18 @@ describe('command line', () => {
     expect(readJson(claudePath(home))).toEqual({ model: 'secret-model-name' });
   });
 
+  test('dry-run --json lists each tool for the per-tool question, without config content', () => {
+    const { home, app } = setup(['.claude', '.codex']);
+    writeFileSync(claudePath(home), JSON.stringify({ model: 'secret-model-name' }));
+    const r = cli(['--install-hooks', '--dry-run', '--json'], home, app);
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain('secret-model-name');
+    const list = JSON.parse(r.stdout) as { tool: string; name: string; status: string; changes: string[]; notes: string[] }[];
+    expect(list.find((p) => p.tool === 'claude-code')).toMatchObject({ name: 'Claude Code', status: 'change' });
+    expect(list.find((p) => p.tool === 'antigravity')).toMatchObject({ status: 'skip-missing' });
+    expect(existsSync(join(app, 'pending-install.json'))).toBe(true);
+  });
+
   test('a file changed after the dry-run is not written', () => {
     const { home, app } = setup();
     writeFileSync(claudePath(home), '{}');

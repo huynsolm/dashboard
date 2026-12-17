@@ -1,0 +1,44 @@
+name: agent-windows
+
+# PC 보고 프로그램을 실제 Windows에서 시험하고, 설치·제거 스크립트를 Windows PowerShell 5.1로 구문 검사한다
+on:
+  push:
+    paths:
+      - 'web/public/agent/**'
+      - 'server/test/agent/**'
+      - '.github/workflows/agent-windows.yml'
+  pull_request:
+    paths:
+      - 'web/public/agent/**'
+      - 'server/test/agent/**'
+      - '.github/workflows/agent-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Agent tests
+        working-directory: server
+        run: npx vitest run test/agent
+      - name: Windows PowerShell 5.1 parse check
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $failed = $false
+          foreach ($f in @('web/public/agent/install.ps1', 'web/public/agent/uninstall.ps1')) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { $failed = $true; $errors | ForEach-Object { Write-Host "$f : $($_.Extent.StartLineNumber): $($_.Message)" } }
+            else { Write-Host "$f : ok" }
+          }
+          if ($failed) { exit 1 }
