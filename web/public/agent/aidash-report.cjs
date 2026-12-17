@@ -599,6 +599,341 @@ async function runFlush(dir) {
   await flush(dir, config, realDeps(dir));
 }
 
+// ---------- hook 설정 병합·제거 ----------
+
+const MARKER = ' --biny-ai ';
+const AG_GROUP = 'biny-ai';
+const OURS_RE = /^node "[^"]+\/aidash-report\.cjs" --biny-ai (\S+) (\S+)$/;
+const toolDef = (slug) => TOOLS.find((t) => t.slug === slug);
+
+function hookCommand(scriptPath, tool, event) {
+  return `node "${String(scriptPath).replace(/\\/g, '/')}"${MARKER}${tool} ${event}`;
+}
+
+// 'exact' = 우리가 만든 모양 그대로, 'modified' = 표식은 있지만 사용자가 고침
+function isOurs(command, tool, event) {
+  if (typeof command !== 'string' || !command.includes(MARKER.trim())) return false;
+  const m = OURS_RE.exec(command);
+  if (m && m[1] === tool && (event === undefined || m[2] === event)) return 'exact';
+  return 'modified';
+}
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const clone = (v) => JSON.parse(JSON.stringify(v));
+
+function readFileOrNull(p) {
+  try {
+    return fs.readFileSync(p);
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+const parseJson = (buf) => JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''));
+
+// 구조가 우리가 아는 모양인지. 아니면 그 도구는 건드리지 않는다.
+function validShape(shape, root) {
+  if (!isObj(root)) return false;
+  const handlersOk = (arr) => Array.isArray(arr) && arr.every(isObj);
+  if (shape === 'antigravity') {
+    const g = root[AG_GROUP];
+    if (g === undefined) return true;
+    return isObj(g) && Object.values(g).every(handlersOk);
+  }
+  if (root.hooks === undefined) return true;
+  if (!isObj(root.hooks)) return false;
+  return Object.values(root.hooks).every((groups) => Array.isArray(groups) && groups.every((g) => isObj(g) && handlersOk(g.hooks)));
+}
+
+// 이벤트 하나의 손잡이(handler) 목록들을 돌려준다: [{ list, group? }]
+function handlerLists(shape, container, event) {
+  const arr = container[event];
+  if (!Array.isArray(arr)) return [];
+  if (shape === 'antigravity') return [{ list: arr }];
+  return arr.map((g) => ({ list: g.hooks, group: g }));
+}
+
+function mergeInstall(def, root, scriptPath) {
+  const shape = def.shape;
+  const changes = [];
+  const notes = [];
+  let container;
+  if (shape === 'antigravity') container = root[AG_GROUP] = isObj(root[AG_GROUP]) ? root[AG_GROUP] : {};
+  else container = root.hooks = isObj(root.hooks) ? root.hooks : {};
+  for (const ev of def.events) {
+    const handler = { type: 'command', command: hookCommand(scriptPath, def.slug, ev.name), timeout: ev.timeout };
+    if (!Array.isArray(container[ev.name])) container[ev.name] = [];
+    const arr = container[ev.name];
+    let found = false;
+    for (const { list, group } of handlerLists(shape, container, ev.name)) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const kind = isOurs(list[i].command, def.slug, ev.name);
+        if (kind === 'modified') notes.push(`${ev.name}: 사용자가 고친 BINY 항목은 그대로 둡니다`);
+        if (kind !== 'exact') continue;
+        if (found) {
+          list.splice(i, 1); // 중복 제거
+          continue;
+        }
+        found = true;
+        if (JSON.stringify(list[i]) !== JSON.stringify(handler)) changes.push(`${ev.name} 갱신`);
+        list[i] = handler;
+        if (group && ev.matcher !== undefined) group.matcher = ev.matcher;
+      }
+    }
+    if (shape !== 'antigravity') {
+      for (let i = arr.length - 1; i >= 0; i--) if (arr[i].hooks.length === 0) arr.splice(i, 1);
+    }
+    if (!found) {
+      if (shape === 'antigravity') arr.push(handler);
+      else arr.push(ev.matcher !== undefined ? { matcher: ev.matcher, hooks: [handler] } : { hooks: [handler] });
+      changes.push(`${ev.name} 추가`);
+    }
+  }
+  return { changes, notes: [...new Set(notes)] };
+}
+
+// original: 설치 전 내용(백업). 원래 있던 빈 hooks·빈 배열은 남긴다.
+function mergeUninstall(shape, tool, root, original) {
+  const notes = [];
+  const pick = (r) => (isObj(r) ? (shape === 'antigravity' ? r[AG_GROUP] : r.hooks) : undefined);
+  const container = pick(root);
+  const origContainer = pick(original);
+  if (!isObj(container)) return { removed: 0, notes };
+  let removed = 0;
+  for (const event of Object.keys(container)) {
+    const arr = container[event];
+    if (!Array.isArray(arr)) continue;
+    let touched = false;
+    for (const { list, group } of handlerLists(shape, container, event)) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const kind = isOurs(list[i].command, tool);
+        if (kind === 'modified') notes.push(`${event}: 사용자가 고친 BINY 항목은 지우지 않았습니다`);
+        if (kind !== 'exact') continue;
+        list.splice(i, 1);
+        removed++;
+        touched = true;
+        if (group && list.length === 0) group.__empty = true;
+      }
+    }
+    if (!touched) continue;
+    if (shape !== 'antigravity') {
+      for (let i = arr.length - 1; i >= 0; i--) if (arr[i].__empty) arr.splice(i, 1);
+    }
+    if (arr.length === 0 && !(isObj(origContainer) && Array.isArray(origContainer[event]))) delete container[event];
+  }
+  if (removed > 0 && origContainer === undefined && Object.keys(container).length === 0) {
+    if (shape === 'antigravity') delete root[AG_GROUP];
+    else delete root.hooks;
+  }
+  return { removed, notes: [...new Set(notes)] };
+}
+
+const toText = (obj) => `${JSON.stringify(obj, null, 2)}\n`;
+const planKey = (tool, p) => `${tool}|${p}`;
+
+function planInstall(home, env, scriptPath) {
+  return TOOLS.map((def) => {
+    const p = def.configPath(home, env);
+    const plan = { tool: def.slug, name: def.name, path: p, status: 'skip-missing', before: null, after: null, sha256: null, changes: [], notes: [] };
+    if (!def.detect(home, env)) return plan;
+    const buf = readFileOrNull(p);
+    plan.sha256 = buf ? sha256(buf) : null;
+    let root = {};
+    if (buf) {
+      try {
+        root = parseJson(buf);
+      } catch {
+        root = undefined;
+      }
+      if (!validShape(def.shape, root)) return { ...plan, status: 'skip-invalid' };
+      plan.before = buf.toString('utf8');
+    }
+    const original = clone(root);
+    const after = clone(root);
+    const { changes, notes } = mergeInstall(def, after, scriptPath);
+    plan.notes = notes;
+    if (def.slug === 'codex') {
+      const toml = readFileOrNull(joinPath(def.configDir(home, env), 'config.toml'));
+      if (toml && /^\s*\[hooks[\].]/m.test(toml.toString('utf8')))
+        plan.notes.push('config.toml에도 [hooks]가 있습니다. Codex가 두 곳을 모두 읽고 시작할 때 경고합니다');
+    }
+    if (JSON.stringify(original) === JSON.stringify(after)) return { ...plan, status: 'unchanged' };
+    return { ...plan, status: 'change', after: toText(after), changes };
+  });
+}
+
+function stamp(d) {
+  const z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+}
+
+function readState(appDirPath) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(appDirPath, 'install-state.json'), 'utf8'));
+  } catch {
+    return { tools: {} };
+  }
+}
+
+function assertUnchanged(plan) {
+  const buf = readFileOrNull(plan.path);
+  if ((buf ? sha256(buf) : null) !== plan.sha256) throw new Error(`설정 파일이 바뀌었습니다: ${plan.path}`);
+}
+
+function applyInstall(plans, appDirPath, now) {
+  const todo = plans.filter((p) => p.status === 'change');
+  for (const plan of todo) assertUnchanged(plan);
+  fs.mkdirSync(appDirPath, { recursive: true });
+  const state = readState(appDirPath);
+  for (const plan of todo) {
+    let backup = null;
+    if (plan.before !== null) {
+      const bdir = path.join(appDirPath, 'backup');
+      fs.mkdirSync(bdir, { recursive: true });
+      let name = `${plan.tool}-${stamp(now)}.json`;
+      for (let i = 2; fs.existsSync(path.join(bdir, name)); i++) name = `${plan.tool}-${stamp(now)}-${i}.json`;
+      fs.writeFileSync(path.join(bdir, name), readFileOrNull(plan.path));
+      backup = name;
+    }
+    const key = planKey(plan.tool, plan.path);
+    if (!state.tools[key]) state.tools[key] = { tool: plan.tool, path: plan.path, existed: plan.before !== null, backup };
+    fs.mkdirSync(path.dirname(plan.path), { recursive: true });
+    writeAtomic(plan.path, plan.after);
+  }
+  writeAtomic(path.join(appDirPath, 'install-state.json'), toText(state));
+}
+
+function planUninstall(appDirPath) {
+  const state = readState(appDirPath);
+  return Object.values(state.tools).map((rec) => {
+    const def = toolDef(rec.tool);
+    const plan = { tool: rec.tool, name: def ? def.name : rec.tool, path: rec.path, status: 'skip-missing', before: null, after: null, sha256: null, changes: [], notes: [] };
+    const buf = readFileOrNull(rec.path);
+    if (!buf || !def) return plan;
+    plan.sha256 = sha256(buf);
+    let root;
+    try {
+      root = parseJson(buf);
+    } catch {
+      root = undefined;
+    }
+    if (!validShape(def.shape, root)) return { ...plan, status: 'skip-invalid' };
+    plan.before = buf.toString('utf8');
+    let original = {};
+    if (rec.existed) {
+      try {
+        original = parseJson(fs.readFileSync(path.join(appDirPath, 'backup', rec.backup)));
+      } catch {
+        original = undefined; // 백업이 없으면 원래 모양을 모르므로 빈 것을 남긴다
+      }
+    }
+    const { removed, notes } = mergeUninstall(def.shape, rec.tool, root, original === undefined ? root : original);
+    plan.notes = notes;
+    if (removed === 0) return { ...plan, status: 'unchanged' };
+    plan.changes = [`BINY 항목 ${removed}개 삭제`];
+    const deleteFile = !rec.existed && Object.keys(root).length === 0;
+    return { ...plan, status: 'change', after: deleteFile ? null : toText(root) };
+  });
+}
+
+function applyUninstall(plans) {
+  const todo = plans.filter((p) => p.status === 'change');
+  for (const plan of todo) assertUnchanged(plan);
+  for (const plan of todo) {
+    if (plan.after === null) unlinkQuiet(plan.path);
+    else writeAtomic(plan.path, plan.after);
+  }
+}
+
+function verifyUninstall(appDirPath) {
+  const state = readState(appDirPath);
+  return Object.values(state.tools).map((rec) => {
+    const buf = readFileOrNull(rec.path);
+    const remaining = buf ? (buf.toString('utf8').match(/--biny-ai /g) || []).length : 0;
+    let same;
+    if (!rec.existed) same = buf === null;
+    else {
+      try {
+        const orig = parseJson(fs.readFileSync(path.join(appDirPath, 'backup', rec.backup)));
+        same = buf !== null && JSON.stringify(sortKeys(parseJson(buf))) === JSON.stringify(sortKeys(orig));
+      } catch {
+        same = false;
+      }
+    }
+    return { tool: rec.tool, sameAsBackup: same, remaining };
+  });
+}
+
+function sortKeys(v) {
+  if (Array.isArray(v)) return v.map(sortKeys);
+  if (!isObj(v)) return v;
+  return Object.fromEntries(
+    Object.keys(v)
+      .sort()
+      .map((k) => [k, sortKeys(v[k])]),
+  );
+}
+
+const STATUS_TEXT = { 'skip-missing': '건너뜀(설치되지 않음)', 'skip-invalid': '건너뜀(설정 파일 형식을 알 수 없어 건드리지 않음)', unchanged: '변경 없음' };
+
+function printPlans(plans) {
+  for (const p of plans) {
+    const head = `${p.name} (${p.path})`;
+    if (p.status === 'change') console.log(`${head}: ${p.changes.join(', ')}`);
+    else console.log(`${head}: ${STATUS_TEXT[p.status]}`);
+    for (const n of p.notes) console.log(`  - ${n}`);
+  }
+}
+
+function cliInstall(dir, args) {
+  const dry = args.includes('--dry-run');
+  const i = args.indexOf('--only');
+  const only = i >= 0 && args[i + 1] ? args[i + 1].split(',') : null;
+  const pendingPath = path.join(dir, 'pending-install.json');
+  let plans = planInstall(os.homedir(), process.env, path.resolve(__filename));
+  if (only) plans = plans.filter((p) => only.includes(p.tool));
+  if (dry) {
+    printPlans(plans);
+    fs.mkdirSync(dir, { recursive: true });
+    writeAtomic(pendingPath, toText(Object.fromEntries(plans.map((p) => [planKey(p.tool, p.path), p.sha256]))));
+    return 0;
+  }
+  let pending;
+  try {
+    pending = JSON.parse(fs.readFileSync(pendingPath, 'utf8'));
+  } catch {
+    console.log('먼저 미리보기(--install-hooks --dry-run)를 실행하세요.');
+    return 1;
+  }
+  for (const p of plans) {
+    if (p.status !== 'change') continue;
+    if (pending[planKey(p.tool, p.path)] !== p.sha256) {
+      console.log(`${p.name} 설정 파일이 미리보기 뒤에 바뀌었습니다. 설치를 다시 실행하세요.`);
+      return 1;
+    }
+  }
+  applyInstall(plans, dir, new Date());
+  unlinkQuiet(pendingPath);
+  printPlans(plans);
+  return 0;
+}
+
+function cliUninstall(dir, args) {
+  const plans = planUninstall(dir);
+  printPlans(plans);
+  if (!args.includes('--dry-run')) applyUninstall(plans);
+  return 0;
+}
+
+function cliVerify(dir) {
+  for (const r of verifyUninstall(dir)) {
+    const def = toolDef(r.tool);
+    console.log(`${def ? def.name : r.tool}: 원본과 ${r.sameAsBackup ? '같음' : '다름'}, 남은 BINY 항목 ${r.remaining}개`);
+  }
+  return 0;
+}
+
 function finishHook() {
   process.stdout.write('{}', () => process.exit(0));
 }
@@ -623,6 +958,16 @@ async function main(argv) {
     }
     return;
   }
+  const cli = { '--install-hooks': cliInstall, '--uninstall-hooks': cliUninstall, '--verify-uninstall': cliVerify };
+  if (cli[args[0]]) {
+    try {
+      process.exitCode = cli[args[0]](dir, args.slice(1));
+    } catch (e) {
+      console.log(`오류: ${e.message}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (args[0] === '--status') {
     const st = status(dir);
     console.log(`보내지 못한 이벤트 ${st.queued}건, 보관(다른 기기·서버용) ${st.orphaned}건`);
@@ -630,5 +975,5 @@ async function main(argv) {
   }
 }
 
-module.exports = { TOOLS, joinPath, appDir, log, readStdin, buildEvent, markStarted, enqueue, normalizeRemote, acquireLock, releaseLock, flush, status, main };
+module.exports = { TOOLS, joinPath, appDir, log, readStdin, buildEvent, markStarted, enqueue, normalizeRemote, acquireLock, releaseLock, flush, status, hookCommand, isOurs, planInstall, applyInstall, planUninstall, applyUninstall, verifyUninstall, main };
 if (require.main === module) main(process.argv);
