@@ -47,7 +47,12 @@ export function Desk(props: {
         <span className="state one-line">
           {look.text}
           {showElapsed ? ` · ${elapsedText(task, now)}` : ''}
-          {!task && tool.connection === 'idle' && tool.lastActivityAt ? ` · 마지막 활동 ${agoText(tool.lastActivityAt, now)}` : ''}
+          {!task && tool.connection === 'idle' && tool.lastActivityAt ? (
+            <>
+              <span className="sep"> · </span>
+              <span className="ago">마지막 활동 {agoText(tool.lastActivityAt, now)}</span>
+            </>
+          ) : null}
         </span>
         {device && <span className="device">{device}</span>}
       </div>

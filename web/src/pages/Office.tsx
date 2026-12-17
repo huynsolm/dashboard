@@ -57,12 +57,24 @@ export function Office({ night }: { night: boolean }) {
   const [picked, setPicked] = useState<{ seat: Seat; tool: OfficeTool } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   // 좁은 화면의 '세션 목록' 아래 창
+  // 열리면 닫기 버튼으로 포커스를 옮기고 배경을 inert로 막는다. 닫으면 '세션 목록' 버튼으로 돌려준다
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const sessionsBtn = useRef<HTMLButtonElement>(null);
+  const sheetClose = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!sessionsOpen) return;
+    if (!sessionsOpen) {
+      if (wasOpen.current && !picked) sessionsBtn.current?.focus();
+      wasOpen.current = false;
+      return;
+    }
+    wasOpen.current = true;
+    sheetClose.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSessionsOpen(false);
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
+    // picked는 닫는 순간의 값만 본다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionsOpen]);
   const first = useRef(true);
   useEffect(() => {
@@ -96,9 +108,31 @@ export function Office({ night }: { night: boolean }) {
   const current = picked && office?.tools.flatMap((tool) => tool.seats.filter((s) => same(s.task, picked.seat.task)).map((seat) => ({ seat, tool })))[0];
   const shown = current ?? picked;
 
+  // 고정된 위쪽 메뉴·아래 메뉴·기다리는 업무 바의 실제 높이를 CSS 변수로 넘긴다.
+  // 미리보기 띠는 위쪽 메뉴 바로 아래에 붙고, 좁은 화면의 본문은 기다리는 업무 바만큼 아래 여백을 둔다.
+  const root = useRef<HTMLDivElement>(null);
+  const loaded = !!office;
+  useEffect(() => {
+    const el = root.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const targets: [string, Element | null][] = [
+      ['--top-h', document.querySelector('.top')],
+      ['--menu-h', document.querySelector('.menu')],
+      ['--wait-h', el.querySelector('.waiting-bar')],
+    ];
+    const measure = () => {
+      for (const [name, t] of targets) if (t) el.style.setProperty(name, `${Math.ceil(t.getBoundingClientRect().height)}px`);
+    };
+    const ro = new ResizeObserver(measure);
+    for (const [, t] of targets) if (t) ro.observe(t);
+    return () => ro.disconnect();
+  }, [loaded]);
+
   const cls = ['office', reduce ? 'motion-off' : '', hidden ? 'paused' : '', night ? 'night' : 'day', demo ? 'is-demo' : ''].filter(Boolean).join(' ');
   return (
-    <div className={cls}>
+    <div className={cls} ref={root}>
+      {/* 아래 창이 열린 동안 배경은 키보드·마우스로 닿지 않는다(display: contents라 배치는 그대로) */}
+      <div className="office-main" inert={sessionsOpen}>
       {demo && (
         <div className="demo-banner" role="status" aria-label="미리보기 안내">
           {DEMO_TEXT}
@@ -106,7 +140,7 @@ export function Office({ night }: { night: boolean }) {
       )}
       <TopBar office={office} live={live} demo={demo} filter={filter} onFilter={setFilter} onDemo={toggleDemo} onBoard={toBoard} />
       {office && (
-        <button type="button" className="btn sessions-btn" onClick={() => setSessionsOpen(true)}>
+        <button type="button" ref={sessionsBtn} className="btn sessions-btn" aria-haspopup="dialog" aria-expanded={sessionsOpen} onClick={() => setSessionsOpen(true)}>
           세션 목록
         </button>
       )}
@@ -142,13 +176,14 @@ export function Office({ night }: { night: boolean }) {
           <WaitingBar tasks={office.waitingForMe} now={now} demo={demo} onDetail={detail} />
         </>
       )}
+      </div>
       {sessionsOpen && office && (
         <>
           <div className="panel-backdrop" onMouseDown={() => setSessionsOpen(false)} />
-          <div className="detail-panel sheet session-sheet" role="dialog" aria-label="세션 목록">
+          <div className="detail-panel sheet session-sheet" role="dialog" aria-modal="true" aria-label="세션 목록">
             <header className="panel-head">
               <h2>세션 목록</h2>
-              <button type="button" className="btn small ghost" aria-label="닫기" onClick={() => setSessionsOpen(false)}>
+              <button type="button" ref={sheetClose} className="btn small ghost" aria-label="닫기" onClick={() => setSessionsOpen(false)}>
                 ✕
               </button>
             </header>

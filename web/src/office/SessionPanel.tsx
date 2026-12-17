@@ -64,7 +64,7 @@ export function SessionPanel(props: { office: Office; onOpen: (seat: Seat, tool:
     <aside className={`session-panel${open ? '' : ' collapsed'}`} aria-label="실시간 세션">
       <header className="panel-head">
         {open && <h2>실시간 세션</h2>}
-        <button type="button" className="btn small ghost" aria-label={open ? '세션 패널 접기' : '세션 패널 펴기'} onClick={toggle}>
+        <button type="button" className="btn small ghost" aria-label={open ? '세션 패널 접기' : '세션 패널 펴기'} aria-expanded={open} onClick={toggle}>
           {open ? '›' : '‹'}
         </button>
       </header>

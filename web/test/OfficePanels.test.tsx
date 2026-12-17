@@ -154,3 +154,64 @@ test('기다리는 업무 바는 접고 펼 수 있다', async () => {
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(within(bar).queryByText(/배너 문구/)).toBeNull();
 });
+
+test('세션 목록 아래 창은 모달: 포커스를 옮기고 배경을 막고, 닫으면 버튼으로 돌아간다', async () => {
+  render(<Office night={false} />);
+  await screen.findByRole('heading', { name: '4F 개발팀' });
+  const btn = screen.getByRole('button', { name: '세션 목록' });
+  expect(btn.getAttribute('aria-haspopup')).toBe('dialog');
+  expect(btn.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(btn);
+  const sheet = screen.getByRole('dialog', { name: '세션 목록' });
+  expect(sheet.getAttribute('aria-modal')).toBe('true');
+  expect(document.activeElement).toBe(within(sheet).getByRole('button', { name: '닫기' }));
+  // 배경(건물·위쪽 막대)은 inert라 키보드로 닿지 않는다
+  expect(document.querySelector('.building')!.closest('[inert]')).not.toBeNull();
+  expect(sheet.closest('[inert]')).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(document.querySelector('[inert]')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '세션 목록' }));
+});
+
+test('실시간 세션 패널 접기 버튼은 펼침 상태를 알린다', async () => {
+  localStorage.removeItem('officeSessionPanel');
+  render(<Office night={false} />);
+  const panel = await screen.findByRole('complementary', { name: '실시간 세션' });
+  const toggle = within(panel).getAllByRole('button')[0];
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  localStorage.removeItem('officeSessionPanel');
+});
+
+test('위쪽 메뉴·아래 메뉴·기다리는 업무 바의 실제 높이를 CSS 변수로 넘긴다', async () => {
+  const heights: Record<string, number> = { top: 47, menu: 64, 'waiting-bar': 380 };
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const key = Object.keys(heights).find((k) => this.classList.contains(k));
+    return { height: key ? heights[key] : 0 } as DOMRect;
+  });
+  const observed: Element[] = [];
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private cb: () => void) {}
+      observe(el: Element) {
+        observed.push(el);
+        this.cb();
+      }
+      disconnect() {}
+    },
+  );
+  document.body.insertAdjacentHTML('afterbegin', '<header class="top"><nav class="menu"></nav></header>');
+  data = office({ tools: [otool({ seats: [seat({ task: t2 })] })], waitingForMe: [t2] });
+  const { container } = render(<Office night={false} />);
+  await screen.findByRole('region', { name: '나를 기다리는 업무' });
+  const root = container.querySelector('.office') as HTMLElement;
+  expect(root.style.getPropertyValue('--top-h')).toBe('47px');
+  expect(root.style.getPropertyValue('--menu-h')).toBe('64px');
+  expect(root.style.getPropertyValue('--wait-h')).toBe('380px');
+  expect(observed.map((e) => e.className)).toEqual(expect.arrayContaining(['top', 'menu', expect.stringContaining('waiting-bar')]));
+  document.querySelector('header.top')!.remove();
+  rect.mockRestore();
+  vi.unstubAllGlobals();
+});

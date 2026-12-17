@@ -63,3 +63,19 @@ test('serves the web app and falls back to index.html, api 404 stays json', asyn
   expect(apiAuthed.json()).toEqual({ error: '찾을 수 없습니다' });
   expect((await app.inject({ method: 'POST', url: '/somewhere' })).statusCode).toBe(404);
 });
+
+test('해시된 /assets는 1년 immutable, /fonts는 7일 캐시, 화면 주소는 no-cache', async () => {
+  const web = tmpDir();
+  mkdirSync(join(web, 'assets'));
+  mkdirSync(join(web, 'fonts', 'pixel'), { recursive: true });
+  writeFileSync(join(web, 'index.html'), '<!doctype html><title>BINY</title>');
+  writeFileSync(join(web, 'assets', 'index-abc123.js'), 'console.log(1)');
+  writeFileSync(join(web, 'fonts', 'pixel', 'pixel.css'), '@font-face{}');
+  writeFileSync(join(web, 'favicon.svg'), '<svg/>');
+  const { app } = authedApp({ config: { ...loadConfig({}), cookieSecure: false, webDir: web } });
+  expect((await app.inject({ url: '/assets/index-abc123.js' })).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+  expect((await app.inject({ url: '/fonts/pixel/pixel.css' })).headers['cache-control']).toBe('public, max-age=604800');
+  expect((await app.inject({ url: '/favicon.svg' })).headers['cache-control']).toBe('public, max-age=0');
+  expect((await app.inject({ url: '/' })).headers['cache-control']).toBe('no-cache');
+  expect((await app.inject({ url: '/board' })).headers['cache-control']).toBe('no-cache');
+});

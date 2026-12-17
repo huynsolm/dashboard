@@ -16,6 +16,7 @@
   --o-floor-stripe: #222c45;
   --o-label: #0d1320;
   --o-glow: #4cc9ff;
+  --o-lamp: #4cc9ff;
   --o-ok: #4ade80;
   --o-warn: #fbbf24;
   --o-danger: #f87171;
@@ -39,11 +40,13 @@
   --o-floor: #d8dfea;
   --o-floor-stripe: #cdd5e2;
   --o-label: #e9eef6;
-  --o-glow: #1d8fe0;
-  --o-ok: #1f9d55;
-  --o-warn: #b7791f;
-  --o-danger: #d64545;
-  --o-attn: #7c5cd6;
+  /* 낮에는 글자용 상태 색을 진하게(WCAG AA 4.5:1). 조명은 밝은 파랑을 그대로 쓴다 */
+  --o-glow: #0369a1;
+  --o-lamp: #1d8fe0;
+  --o-ok: #166534;
+  --o-warn: #92400e;
+  --o-danger: #b91c1c;
+  --o-attn: #6d28d9;
   --o-shadow: 0 8px 24px rgb(30 45 80 / 0.08);
 }
 
@@ -51,8 +54,10 @@
 .office .floor-no { width: auto; font-family: inherit; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 
 /* ── 미리보기 띠 ───────────────────────── */
+.office-main { display: contents; }
 .demo-banner {
-  position: sticky; top: 0; z-index: 6;
+  /* 위쪽 메뉴(sticky) 바로 아래에 붙는다. --top-h는 Office.tsx가 잰 실제 높이 */
+  position: sticky; top: var(--top-h, 0px); z-index: 9;
   background: repeating-linear-gradient(135deg, #3b2a06 0 14px, #45320a 14px 28px);
   color: #ffd56a; font-weight: 700; text-align: center;
   padding: 9px 12px; border-radius: 10px; border: 1px solid #6b4e12;
@@ -150,19 +155,25 @@
 .office .monitor.sprite { animation-name: frames32; animation-duration: 0.6s; }
 @keyframes frames32 { from { background-position-x: 0; } to { background-position-x: calc(var(--frames) * -32px); } }
 .office .window.sprite { animation: none; }
-.office.motion-off .sprite { animation: none; }
+.office.motion-off .sprite, .office.motion-off .decor .sprite, .office.motion-off .monitor.sprite { animation: none; }
 .office.paused .sprite, .office.paused .seat::before { animation-play-state: paused; }
 
 /* 작업 중인 자리만 모니터 불빛 */
 .seat { position: relative; }
 .seat.working::before {
   content: ''; position: absolute; top: -26px; left: 50%; width: 130px; height: 110px; transform: translateX(-50%);
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--o-glow) 30%, transparent), transparent);
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--o-lamp) 30%, transparent), transparent);
   pointer-events: none; animation: glow 2.4s ease-in-out infinite;
 }
-.seat.working .monitor { filter: drop-shadow(0 0 6px var(--o-glow)); }
+.seat.working .monitor { filter: drop-shadow(0 0 6px var(--o-lamp)); }
 @keyframes glow { 50% { opacity: 0.65; } }
 .office.motion-off .seat.working::before { animation: none; }
+.office.motion-off .seat { transition: none; }
+/* 화면 쪽 감지(motion-off)가 늦거나 빠져도 CSS만으로 멈춘다 */
+@media (prefers-reduced-motion: reduce) {
+  .office .sprite, .office .decor .sprite, .office .monitor.sprite, .office .seat.working::before { animation: none; }
+  .office .seat { transition: none; }
+}
 .seat.pose-sleep .char, .seat.pose-sleep .monitor { filter: saturate(0.75) brightness(0.9); }
 .office.night .seat.pose-sleep .char { filter: saturate(0.6) brightness(0.7); }
 .seat.pose-doze .char { opacity: 0.55; }
@@ -188,6 +199,7 @@
 .card .name { font-size: 12.5px; }
 .card .title { color: var(--o-muted); }
 .card .state { font-weight: 600; color: var(--o-muted); }
+.card .state .ago { font-weight: 500; }
 .seat.pose-type .card { --c: color-mix(in srgb, var(--o-glow) 55%, var(--o-line)); }
 .seat.pose-type .state { color: var(--o-glow); }
 .seat.pose-raise .card, .seat.pose-look .card { --c: color-mix(in srgb, var(--o-warn) 60%, var(--o-line)); }
@@ -196,6 +208,7 @@
 .seat.pose-alert .state { color: var(--o-danger); }
 .seat.pose-doze .state { color: var(--o-attn); }
 .seat.pose-done .state { color: var(--o-ok); }
+.office .seat.conflict { color: inherit; font-size: inherit; margin-top: 0; } /* 보드의 전역 .conflict 규칙을 끊는다 */
 .seat.conflict .card { box-shadow: 0 0 0 2px color-mix(in srgb, var(--o-danger) 35%, transparent); }
 .one-line { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device { margin-top: 2px; font-size: 10.5px; color: var(--o-muted); background: var(--o-panel-2); border: 1px solid var(--o-line); border-radius: 5px; padding: 0 6px; }
@@ -289,7 +302,8 @@ a.lobby-stat:hover { border-color: var(--o-glow); text-decoration: none; }
 
 /* ── 좁은 화면 ───────────────────────── */
 @media (max-width: 719px) {
-  .office { gap: 10px; padding-bottom: 120px; }
+  /* 고정된 기다리는 업무 바(--wait-h)만큼 비워 마지막 층도 누를 수 있게 */
+  .office { gap: 10px; padding-bottom: calc(var(--wait-h, 120px) + 12px); }
   .office-top { padding: 10px 12px; }
   .office-meta { margin-left: 0; width: 100%; justify-content: space-between; }
   .count-chips { gap: 6px; }
@@ -305,12 +319,16 @@ a.lobby-stat:hover { border-color: var(--o-glow); text-decoration: none; }
   .floor-room { overflow-x: auto; padding: 22px 12px 22px; min-height: 0; scroll-snap-type: x proximity; }
   .floor-seats, .tool-group { flex-wrap: nowrap; }
   .seat { width: 124px; flex-shrink: 0; scroll-snap-align: start; }
+  /* 마지막 활동 시각은 둘째 줄로 */
+  .card .state:has(.ago) { white-space: normal; }
+  .card .state .sep { display: none; }
+  .card .state .ago { display: block; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .window, .decor { display: none; }
   .lobby-room { overflow: visible; }
   .lobby-stats { flex-direction: column; margin-bottom: 26px; }
   .lobby-stat { min-width: 0; }
   /* 기다리는 업무 바는 아래 메뉴 위에 고정 */
-  .waiting-bar { position: fixed; left: 8px; right: 8px; bottom: calc(62px + env(safe-area-inset-bottom)); z-index: 15; max-height: 45vh; overflow: auto; padding: 8px 12px; }
+  .waiting-bar { position: fixed; left: 8px; right: 8px; bottom: var(--menu-h, calc(66px + env(safe-area-inset-bottom))); z-index: 15; max-height: 45vh; overflow: auto; padding: 8px 12px; }
   .waiting-row { flex-direction: column; align-items: stretch; gap: 6px; }
   .waiting-what { white-space: normal; }
 }

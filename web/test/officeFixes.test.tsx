@@ -187,7 +187,9 @@ test('세션 패널의 수동 도구 줄은 상태 대신 수동 표시', async 
 test('쉬는 자리에는 마지막 활동 시각을 보여 준다', async () => {
   auto = () => office({ tools: [otool({ connection: 'idle', lastActivityAt: new Date(Date.now() - 3 * 3600_000 - 60_000).toISOString(), seats: [seat({ sessionId: null })] })] });
   render(<Office night={false} />);
-  expect(await screen.findByText('쉬는 중 · 마지막 활동 3시간 전')).toBeTruthy();
+  const state = await screen.findByText((_t, el) => !!el?.classList.contains('state') && el.textContent === '쉬는 중 · 마지막 활동 3시간 전');
+  // 좁은 화면에서 둘째 줄로 내릴 수 있게 시각 부분을 따로 감싼다
+  expect(state.querySelector('.ago')?.textContent).toBe('마지막 활동 3시간 전');
 });
 
 function reuseScenario(newTool: 'same' | 'other') {
