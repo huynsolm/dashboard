@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { get } from './api';
 import { tabTitle } from './labels';
+import { useLive } from './useLive';
 import type { Board } from './types';
 
-// /api/stream의 board 이벤트마다 다시 불러온다. 끊기면 5초 뒤 재연결, 그동안 30초마다 폴링.
+// 보드 데이터. 실시간 갱신은 useLive가 맡는다.
 export function useBoard(all: boolean) {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState('');
-  const [live, setLive] = useState(false);
   const allRef = useRef(all);
   allRef.current = all;
 
@@ -26,36 +26,7 @@ export function useBoard(all: boolean) {
     load();
   }, [load, all]);
 
-  useEffect(() => {
-    let es: EventSource | null = null;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let poll: ReturnType<typeof setInterval> | undefined;
-    let closed = false;
-    const connect = () => {
-      es = new EventSource('/api/stream');
-      es.addEventListener('open', () => {
-        setLive(true);
-        clearInterval(poll);
-        poll = undefined;
-        load();
-      });
-      es.addEventListener('board', () => load());
-      es.addEventListener('error', () => {
-        setLive(false);
-        es?.close();
-        if (closed) return;
-        if (!poll) poll = setInterval(load, 30_000);
-        retry = setTimeout(connect, 5_000);
-      });
-    };
-    connect();
-    return () => {
-      closed = true;
-      es?.close();
-      clearTimeout(retry);
-      clearInterval(poll);
-    };
-  }, [load]);
+  const { live } = useLive(load);
 
   return { board, error, live, reload: load };
 }

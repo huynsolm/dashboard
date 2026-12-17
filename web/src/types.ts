@@ -101,3 +101,24 @@ export type Tool = {
 export type Device = { id: number; name: string; allowPromptTitle: boolean; lastSeenAt: string | null; revoked: boolean };
 export type SystemStatus = { uptimeSec: number; diskUsedPct: number | null; memUsedPct: number | null; appMemMb: number };
 export type Settings = { staleHours: number; hostingerUrl: string };
+
+// 오피스 화면 (GET /api/office)
+export type OfficeTask = TaskView & { startedAt: string; projectName: string | null };
+export type Seat = { sessionId: number | null; seatNo: number; task: OfficeTask | null; justDone: boolean };
+export type Connection = 'live' | 'idle' | 'offline' | 'manual';
+export type OfficeTool = {
+  slug: string;
+  name: string;
+  kind: 'coding' | 'chat' | 'server' | 'api';
+  autoCollect: boolean;
+  connection: Connection;
+  lastActivityAt: string | null;
+  seats: Seat[];
+};
+export type Office = {
+  generatedAt: string;
+  counts: { running: number; waiting: number; error: number; attention: number; idle: number; offline: number };
+  summary: { doneToday: number; running: number; attention: number; todayTodos: number };
+  tools: OfficeTool[];
+  waitingForMe: OfficeTask[];
+};
