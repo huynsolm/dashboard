@@ -109,3 +109,19 @@
 - stdin: `conversationId`, `rootConversationId`(하위 에이전트면 다름), `workspacePaths`, `invocationNum`(제3자 보고로는 `executionNum`), `Stop`의 `terminationReason`.
 - Windows 실행 셸: cmd.
 - 근거: Antigravity 검수자의 공식 문서 대조(2차 검수), 검색 결과 요약. 이 개발 환경에서는 https://antigravity.google/docs/hooks/ 가 열리지 않음. **현장 확인 필요**: 미리보기 구조, 두 번째 프롬프트의 작업 시작, `terminationReason` 실제 값.
+
+## 2단계: 현장 확인 결과
+
+`docs/stage2-field-check.md` 절차의 결과를 PC별로 적는다(설정 파일 내용·토큰·내부 주소는 적지 않음).
+
+| 항목 | 집 PC | 회사 PC |
+|---|---|---|
+| 미리보기 상태(Claude Code / Codex / Antigravity) | (미확인) | (미확인) |
+| 최근 이벤트가 뜬 도구 | (미확인) | (미확인) |
+| Antigravity 두 번째 프롬프트 "작업 시작" | (미확인) | (미확인) |
+| Claude Code Esc → "중단" | (미확인) | (미확인) |
+| Codex 승인 창 정상 | (미확인) | (미확인) |
+| 체감 속도 | (미확인) | (미확인) |
+| 재시작 / 재부팅 뒤 이벤트 | (미확인) | (미확인) |
+| `codex --version` | (미확인) | (미확인) |
+| 제거 후 `--verify-uninstall` | (미확인) | (미확인) |

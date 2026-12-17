@@ -126,3 +126,17 @@ Each finding was checked against the code; every fix below has a test that faile
 - 프로젝트 삭제 후에는 `/board`로 돌아간다.
 - `deploy/README.md` 변경 없음(같은 업데이트 절차).
 - 2단계로 미룸: 업무 UUID, 링크·태그 일괄 조회, 첫 로드 중복 요청.
+
+## Stage 2 Windows 자동 수집 (스펙과 달라진 점)
+
+- `--install-hooks` 적용은 미리보기(`--dry-run`)가 남긴 `pending-install.json`이 있어야 한다. 설치 스크립트는 항상 미리보기를 먼저 돌린다.
+- 미리보기에 `--json`을 더했다(도구, 이름, 경로, 상태, 추가 항목, 안내만. 설정 내용 없음). 설치 스크립트가 도구마다 물어보는 데 쓴다.
+- 제거는 백업을 읽어 설치 전부터 있던 빈 `hooks`·빈 배열을 남긴다. 백업이 없으면 빈 묶음을 지우지 않는다.
+- 설치 기록(`install-state.json`)은 `도구|경로`로 기록한다. `CODEX_HOME`이 바뀌어도 두 경로 모두 제거된다.
+- 전송 결과에 `stoppedBy: 'lost'`(전송 중 잠금을 빼앗김)를 더했다. 이때는 후속 전송을 띄우지 않는다.
+- 설치·제거 스크립트는 `& { ... }` 안에서 `return`으로 끝난다(`irm | iex`에서 `exit`는 PowerShell 창을 닫는다).
+- 제거 스크립트는 hook 제거가 실패하면 파일을 지우지 않는다(남은 hook이 없는 파일을 부르지 않게).
+- 설정 화면: 설치 명령은 토큰을 발급한 직후 알림에만, 제거 명령(바로 실행·확인 후 실행)은 기기 목록 아래에 항상 보인다.
+- 오피스에는 기기 표시가 없어, "이벤트를 보낸 기기"는 업무 상세(`TASK_SELECT`)와 `agent_sessions.device_id`로 확인한다.
+- Windows CI는 `npm ci --ignore-scripts`로 설치한다(보고 프로그램 테스트는 네이티브 모듈이 필요 없고, 러너에 컴파일 도구가 없다).
+- 배포 시 마이그레이션 `005_event_device.sql`이 있으므로 업데이트 전 DB 백업을 확인한다.
