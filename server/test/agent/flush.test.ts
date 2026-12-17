@@ -1,5 +1,5 @@
 import { test, expect, describe } from 'vitest';
-import { readdirSync, readFileSync, writeFileSync, existsSync, utimesSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync, existsSync, utimesSync, mkdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { agent, CONFIG, tempDir } from './helpers.js';
 import { normalizeRemote as serverNormalize } from '../../src/projects/remote.js';
@@ -549,5 +549,70 @@ describe('review fixes 3', () => {
     const a = acquireLock(dir, deps({ owner: 'A', hooks: { afterGuardSeen: () => b === 'unset' && (b = acquireLock(dir, deps({ owner: 'B' }).d)) } }).d);
     expect([a, b].filter(Boolean)).toHaveLength(1);
     expect(JSON.parse(readFileSync(join(dir, 'flush.lock'), 'utf8')).owner).toBe(a ?? b);
+  });
+});
+
+describe('review fixes 4', () => {
+  const guardPath = (dir: string) => join(dir, 'flush.lock.reclaim');
+  function deadBoth(dir: string) {
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    writeFileSync(guardPath(dir), JSON.stringify({ pid: 12345, owner: 'dead' }));
+    const sec = (BASE - 11_000) / 1000;
+    utimesSync(guardPath(dir), sec, sec);
+  }
+  const leftovers = (dir: string) => readdirSync(dir).filter((f) => f.includes('.clear-'));
+
+  test('a busy guard right after taking the marker clears my marker and the next run sends', async () => {
+    const dir = tempDir();
+    put(dir);
+    deadBoth(dir);
+    let once = true;
+    const fsx = {
+      unlinkSync: (p: string) => {
+        if (once && p === guardPath(dir)) {
+          once = false;
+          throw errno('EBUSY');
+        }
+        return unlinkSync(p);
+      },
+    };
+    expect((await flush(dir, CONFIG, deps({ fs: fsx }).d)).stoppedBy).toBe('locked');
+    expect(leftovers(dir)).toEqual([]);
+    const { d, reqs } = deps();
+    expect((await flush(dir, CONFIG, d)).sent).toBe(1);
+    expect(reqs).toHaveLength(1);
+  });
+
+  test('a process that died holding the marker is taken over once the marker is old', async () => {
+    const dir = tempDir();
+    put(dir);
+    deadBoth(dir);
+    const crash = () => {
+      throw new Error('killed');
+    };
+    await expect(flush(dir, CONFIG, deps({ hooks: { afterMarker: crash } }).d)).rejects.toThrow('killed');
+    expect(leftovers(dir)).toHaveLength(1);
+    utimesSync(join(dir, leftovers(dir)[0]), BASE / 1000, BASE / 1000); // 테스트 시계 기준으로 표식을 만든 시각
+    // 표식이 아직 새것이면 물러난다
+    expect((await flush(dir, CONFIG, deps({ alive: () => false }).d)).stoppedBy).toBe('locked');
+    // 10초가 지나고 표식 주인이 죽었으면 다음 단계 표식으로 넘겨받아 보낸다
+    const clock = { t: BASE + 11_000 };
+    const later = deps({ clock, alive: () => false });
+    expect((await flush(dir, CONFIG, later.d)).sent).toBe(1);
+    expect(later.reqs).toHaveLength(1);
+  });
+
+  test('a marker held by a live process is not taken over', async () => {
+    const dir = tempDir();
+    put(dir);
+    deadBoth(dir);
+    const crash = () => {
+      throw new Error('stalled');
+    };
+    await expect(flush(dir, CONFIG, deps({ hooks: { afterMarker: crash } }).d)).rejects.toThrow('stalled');
+    utimesSync(join(dir, leftovers(dir)[0]), BASE / 1000, BASE / 1000);
+    const clock = { t: BASE + 11_000 };
+    // 표식 주인(이 테스트 프로세스)이 살아 있으면 넘겨받지 않는다
+    expect((await flush(dir, CONFIG, deps({ clock, alive: (pid) => pid === process.pid }).d)).stoppedBy).toBe('locked');
   });
 });

@@ -2,7 +2,7 @@
 # 사용: irm https://ai.biny.cloud/agent/install.ps1 | iex
 # 토큰은 숨김 입력으로만 받습니다. 명령 줄과 PowerShell 기록에 남지 않습니다.
 & {
-$ReportSha256 = 'a71338805d27980fcb39989c5b3c3f228a46d23f94b53936ca6e90077c85bad1'
+$ReportSha256 = 'e0efedbd70e0e64dfa47cc5e1ed7e37c8047e92ae16e34fa405753bded3e4772'
 $ErrorActionPreference = 'Stop'
 $prevEncoding = [Console]::OutputEncoding
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)

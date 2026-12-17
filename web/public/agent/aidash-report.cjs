@@ -347,7 +347,42 @@ function abandoned(lock, deps) {
 // 치울 권리는 그 죽은 잠금(내용·수정 시각)마다 표식 파일을 wx로 먼저 만든 한 프로세스에만 있다.
 // 죽은 주인은 풀 수 없으므로, 표식을 가진 프로세스가 내용을 다시 확인하고 지우는 사이에 그 파일이
 // 다른 것으로 바뀌지 않는다. 남이 새로 건 잠금은 옮기지도 지우지도 않는다(검수 K-01).
+// 표식에는 주인을 적는다. 지우는 데 실패하면 내 표식을 치우고, 표식 주인이 죽었으면(10초 넘었고
+// 프로세스가 없음, 또는 10분 넘음) 다음 단계 표식(-1, -2 …)을 wx로 먼저 만든 한 프로세스가 넘겨받는다(검수 L-01).
 const MARKER_MAX_AGE_MS = 10 * 60 * 1000;
+const MARKER_STEPS = 5;
+
+// 이 죽은 배타 잠금을 치울 표식을 잡는다. 잡은 표식 경로, 또는 null(다른 프로세스가 처리 중).
+function takeMarker(base, mine, deps) {
+  for (let step = 0; step < MARKER_STEPS; step++) {
+    const marker = `${base}-${step}`;
+    try {
+      fs.writeFileSync(marker, mine, { flag: 'wx' });
+      return marker;
+    } catch (e) {
+      if (e.code !== 'EEXIST') return null;
+    }
+    let age;
+    let text;
+    try {
+      age = deps.now() - fs.statSync(marker).mtimeMs;
+      text = fs.readFileSync(marker, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') return null; // 주인이 막 끝냈다: 이번에는 물러난다
+      return null;
+    }
+    if (age <= GUARD_STALE_MS) return null;
+    let pid = null;
+    try {
+      pid = JSON.parse(text).pid;
+    } catch {
+      pid = null;
+    }
+    if (age <= MARKER_MAX_AGE_MS && typeof pid === 'number' && deps.pidAlive(pid)) return null;
+    // 주인이 죽은 표식: 다음 단계로 넘겨받기를 시도한다(지우지 않으므로 다른 넘겨받기와 겹치지 않음)
+  }
+  return null;
+}
 
 function takeGuard(guard, mine, owner, deps) {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -375,25 +410,32 @@ function takeGuard(guard, mine, owner, deps) {
       pid = null;
     }
     if (typeof pid === 'number' && deps.pidAlive(pid)) return false;
-    const marker = `${guard}.clear-${sha256(Buffer.from(`${mtime}\n${seen}`)).slice(0, 16)}`;
-    try {
-      fs.writeFileSync(marker, owner, { flag: 'wx' });
-    } catch {
-      return false; // 다른 프로세스가 이 잠금을 치우는 중이거나 이미 치웠다
-    }
+    const base = `${guard}.clear-${sha256(Buffer.from(`${mtime}\n${seen}`)).slice(0, 16)}`;
+    const marker = takeMarker(base, mine, deps);
+    if (!marker) return false; // 다른 프로세스가 이 잠금을 치우는 중이거나 이미 치웠다
+    hook(deps, 'afterMarker');
     let cur;
     try {
       cur = fs.readFileSync(guard, 'utf8');
     } catch (e) {
+      unlinkQuiet(marker);
       if (e.code === 'ENOENT') continue;
       return false;
     }
-    if (cur !== seen) return false; // 이미 다른 것으로 바뀜: 건드리지 않는다
-    try {
-      fs.unlinkSync(guard);
-    } catch (e) {
-      if (e.code !== 'ENOENT') return false;
+    if (cur !== seen) {
+      unlinkQuiet(marker); // 이미 다른 것으로 바뀜: 건드리지 않는다
+      return false;
     }
+    try {
+      op(deps, 'unlinkSync')(guard);
+    } catch (e) {
+      if (e.code !== 'ENOENT') {
+        unlinkQuiet(marker); // 지우지 못함: 내 표식을 치워 다음 프로세스가 다시 시도하게 한다
+        return false;
+      }
+    }
+    // 그 죽은 잠금은 다시 나타나지 않으므로 표식을 치워도 다른 프로세스가 남의 잠금을 지우지 않는다
+    unlinkQuiet(marker);
   }
   return false;
 }

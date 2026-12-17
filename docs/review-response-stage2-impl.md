@@ -72,3 +72,14 @@ Codex 판정: J-02·J-04·J-05 해결, J-01·J-03 부분 해결, 결론 고친 �
 
 - 테스트: 서버 312개(3개 추가), 웹 115개, 빌드 통과. `docs/agent-checksums.md`·`$ReportSha256` 갱신.
 - K-02는 PowerShell 코드 구조만 테스트로 확인합니다. 실제 Windows에서 예외가 나는 경우는 재현하지 못했습니다.
+
+## 4차 수정 확인 대응 (`e42489c` 기준)
+
+두 검수 모두 K-02 해결, K-01 부분 해결, 결론 고친 뒤 병합. 두 검수가 같은 새 문제 L-01을 짚었습니다.
+
+| 번호 | 지적 | 조치 | 테스트 |
+|---|---|---|---|
+| L-01 | 표식을 만든 프로세스가 배타 잠금을 지우기 전에 죽거나 지우기에 실패하면 표식이 남아, 이후 회수와 전송이 영구히 막힘(`cleanMarkers`는 배타 잠금을 잡은 뒤에만 실행) | ① 표식에 PID·주인을 적음 ② 배타 잠금 읽기·지우기가 `ENOENT` 외 오류로 실패하면 내 표식을 치우고 물러남. 다음 전송이 다시 시도함 ③ 표식이 이미 있으면, 10초가 넘었고 주인 프로세스가 없거나 10분이 넘은 경우에만 다음 단계 표식(`-1`, `-2` …, 최대 5단계)을 `wx`로 먼저 만든 한 프로세스가 넘겨받음. 죽은 표식은 지우지 않으므로 넘겨받기끼리 겹치지 않음 ④ 배타 잠금을 지운 뒤에는 표식을 바로 치움(그 죽은 잠금은 다시 나타나지 않음) | `a busy guard right after taking the marker clears my marker and the next run sends`, `a process that died holding the marker is taken over once the marker is old`, `a marker held by a live process is not taken over` |
+
+- 테스트: 서버 315개(3개 추가), 웹 115개, 빌드 통과. `docs/agent-checksums.md`·`$ReportSha256` 갱신.
+- 남는 한계: 같은 죽은 배타 잠금에서 표식 주인이 다섯 번 연달아 죽어야 막힙니다. 그때도 10분 뒤 배타 잠금을 잡은 프로세스가 표식을 정리하지 않으므로, 이 경우는 `agent.log`와 `--status`로 확인한 뒤 설치 폴더의 `flush.lock*` 파일을 지우면 됩니다.
