@@ -2,7 +2,7 @@
 # 사용: irm https://ai.biny.cloud/agent/install.ps1 | iex
 # 토큰은 숨김 입력으로만 받습니다. 명령 줄과 PowerShell 기록에 남지 않습니다.
 & {
-$ReportSha256 = 'cfe5afe408f92ccce6f3f18be2d83fd898cde6d9c0bd133411b1803c79485bf6'
+$ReportSha256 = '5a8892ed954f225a036d56a0b3aa492478c229958ab2811af85557df106ecb61'
 $ErrorActionPreference = 'Stop'
 $prevEncoding = [Console]::OutputEncoding
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -32,6 +32,8 @@ function Test-OnlyMe {
 $token = $null
 $temp = $null
 $configTemp = $null
+$configOld = $null
+$configPath = $null
 try {
   Write-Host 'BINY AI 보고 프로그램을 설치합니다.'
 
@@ -117,21 +119,27 @@ try {
       Write-Host '이전 설치와 기기나 서버가 다릅니다. 남은 대기열은 다음 전송 때 queue-orphaned 폴더로 옮겨지고 새 기기로는 보내지 않습니다.'
     }
   }
-  # 토큰은 새 파일에 쓴다. 그 파일의 권한을 확인한 뒤, 이전 config.json(따로 준 권한이 남아 있을 수 있음)을 지우고 그 자리에 옮긴다.
+  # 토큰은 새 파일에 쓴다. 그 파일의 권한을 확인한 뒤 이전 config.json(따로 준 권한이 남아 있을 수 있음)을
+  # 옆으로 옮겨 두고 새 파일을 놓는다. 새 파일이 자리 잡고 권한 확인까지 끝나야 이전 것을 지운다.
+  # 중간에 실패하면 finally에서 이전 것을 되돌린다(검수 J-03).
   $json = [ordered]@{ server = $server; token = $token; deviceId = $deviceId } | ConvertTo-Json -Compress
   $configTemp = Join-Path $dir ('config-' + [Guid]::NewGuid().ToString('N') + '.tmp')
   [IO.File]::WriteAllText($configTemp, $json, (New-Object Text.UTF8Encoding($false)))
   $json = $null
   $token = $null
   if (-not (Test-OnlyMe $configTemp)) { Write-Host '토큰 파일의 권한을 확인하지 못했습니다. 저장하지 않고 멈춥니다.'; return }
-  if (Test-Path -LiteralPath $configPath) { Remove-Item -LiteralPath $configPath -Force }
+  if (Test-Path -LiteralPath $configPath) {
+    $configOld = Join-Path $dir ('config-old-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    [IO.File]::Move($configPath, $configOld)
+  }
   [IO.File]::Move($configTemp, $configPath)
   $configTemp = $null
   if (-not (Test-OnlyMe $configPath)) {
     Remove-Item -LiteralPath $configPath -Force
-    Write-Host '토큰 파일에 다른 사용자 권한이 생겨 지웠습니다. 설치를 멈춥니다.'
+    Write-Host '토큰 파일에 다른 사용자 권한이 생겨 지웠습니다. 이전 설정으로 되돌리고 설치를 멈춥니다.'
     return
   }
+  if ($configOld) { Remove-Item -LiteralPath $configOld -Force; $configOld = $null }
 
   # 6. 도구별 미리보기를 보여 주고, 도구마다 적용 여부를 묻는다
   $planJson = Invoke-Native { node $report --install-hooks --dry-run --json }
@@ -172,6 +180,14 @@ try {
   $token = $null
   if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
   if ($configTemp -and (Test-Path -LiteralPath $configTemp)) { Remove-Item -LiteralPath $configTemp -Force -ErrorAction SilentlyContinue }
+  # 새 설정을 놓지 못했으면 옆에 옮겨 둔 이전 설정을 되돌린다
+  if ($configOld -and (Test-Path -LiteralPath $configOld)) {
+    if (-not (Test-Path -LiteralPath $configPath)) {
+      try { [IO.File]::Move($configOld, $configPath) } catch { Write-Host "이전 설정을 되돌리지 못했습니다: $configOld" }
+    } else {
+      Remove-Item -LiteralPath $configOld -Force -ErrorAction SilentlyContinue
+    }
+  }
   [Console]::OutputEncoding = $prevEncoding
 }
 }

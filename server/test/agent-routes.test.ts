@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildApp } from '../src/app.js';
 import { createDevice } from '../src/devices/repo.js';
-import { recordUserEvent, getTaskRow } from '../src/tasks/repo.js';
+import { recordUserEvent, getTaskRow, TASK_SELECT } from '../src/tasks/repo.js';
 import { authedApp, testDeps, tmpDir } from './helpers.js';
 
 const T0 = new Date('2026-12-16T01:00:00Z');
@@ -87,6 +87,13 @@ describe('device of each event', () => {
     await post(a.token, { event: 'Stop', at: at(2) }); // 오프라인이던 A가 뒤늦게 보냄
     expect(getTaskRow(db, 1)?.device_name).toBe('회사 PC');
     expect((db.prepare('select device_id from agent_sessions').get() as { device_id: number }).device_id).toBe(b.id);
+  });
+
+  test('the task device lookup uses an index without a temporary sort', () => {
+    const { db } = setup();
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${TASK_SELECT} where t.archived = 0`).all() as { detail: string }[]).map((r) => r.detail);
+    expect(plan.some((d) => d.includes('agent_events_task_at'))).toBe(true);
+    expect(plan.some((d) => d.includes('TEMP B-TREE'))).toBe(false);
   });
 
   test('older tasks without device events fall back to the session device', () => {

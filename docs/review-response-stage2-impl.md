@@ -15,7 +15,7 @@
 | C-I-04 | 재설치 때 이전 `config.json`의 권한이 남을 수 있음 | 설치 폴더가 링크(정션)면 멈춤. 토큰은 같은 폴더의 새 임시 파일에 쓰고 그 파일 권한을 SID로 확인. 이전 `config.json`은 지우고 그 자리로 옮김. 옮긴 뒤 다시 확인하고, 다른 권한이 있으면 지우고 멈춤 | `install.ps1 writes the token into a fresh file whose own ACL is checked` |
 | C-I-05 | 설치 중간 실패나 기록 손상 시 hook이 남음, 제거 확인이 항상 성공 | ① 도구마다 설정을 바꾸기 **전에** 설치 기록을 저장 ② `install-state.json`이 깨졌으면 "설치 없음"으로 보지 않고 오류로 멈춤 ③ `--verify-uninstall`은 남은 항목이 있으면 종료 코드 1. 기록에 없는 현재 설정 경로도 확인 ④ 제거 스크립트는 확인이 실패하면 보고 프로그램과 설치 기록을 지우지 않음 | `a write failure part way keeps the record…`, `a broken install-state.json stops uninstall…`, `--verify-uninstall fails while BINY hooks remain, even without install-state`, `uninstall.ps1 keeps the program and record when hooks remain` |
 | C-I-06 / A-I-02 | git 정보 캐시가 전송 작업 전체에 남음 | 대기열을 다시 읽는 바퀴마다 새로 만듦 | `a branch switch between rounds reaches the next event` |
-| C-I-07 / A-I-04 | 늦게 도착한 옛 이벤트가 업무 기기를 바꿈 | 업무 기기는 `order by e.at desc, e.id desc`로 조회. 마이그레이션 005에 `agent_events(task_id, at)` 색인 추가(005는 아직 배포 전이라 같은 파일에 넣음) | `a late event from an old device does not take the task back`(옛 조회에서는 실패하는 것을 확인) |
+| C-I-07 / A-I-04 | 늦게 도착한 옛 이벤트가 업무 기기를 바꿈 | 업무 기기는 `order by e.at desc, e.id desc`로 조회. 색인은 2차에서 추가(아래 J-05: 1차 대응표에 추가했다고 적었으나 실제로는 빠져 있었음) | `a late event from an old device does not take the task back`(옛 조회에서는 실패하는 것을 확인) |
 | C-I-08 | `folder.local/team/repository` 같은 상대 경로를 원격 주소로 받음 | PC에서는 `scheme://` 또는 `[user@]host:path` 형식일 때만 정규화함. 서버와 같은 정규화 규칙은 그대로 둠 | `a relative path that looks like a host is not sent as a remote` |
 | C-I-09 / A-I-05 ② | 사용자가 만든 빈 hook 묶음을 지움, 공유 묶음의 `matcher`를 바꿈 | 우리 항목을 빼서 비게 된 묶음만 지움. 사용자 항목과 같은 묶음이면 `matcher`를 바꾸지 않고, 우리 항목만 빼서 따로 넣음(`갱신`으로 표시) | `install keeps a user empty hook group…`, `a group shared with user hooks keeps its matcher…` |
 | A-I-01 | Antigravity 묶음의 `enabled` 불리언 | `enabled`는 불리언이면 허용. 제거 뒤 `enabled`만 남으면 묶음도 지움 | `Antigravity group with an enabled flag is valid…` |
@@ -30,8 +30,8 @@
   - 늦게 도착한 이벤트는 지금처럼 세션의 최신 업무에 **기록만** 하고, 상태는 바꾸지 않습니다.
   - 기기 조회를 발생 시각 순으로 바꿨으므로 그 기록이 기기 표시를 바꾸지도 않습니다.
 - **A-I-01 `enabled` 필드**
-  - 이 환경에서는 Antigravity 문서 사이트에 접속할 수 없어 문서를 직접 확인하지 못했습니다.
-  - 허용해도 위험이 없어서 방어적으로 반영했습니다. 현장 확인 1단계에서 실제 파일 구조를 봅니다.
+  - 이 환경에서는 Antigravity 문서 사이트에 접속할 수 없어 문서를 직접 확인하지 못했습니다. **공식 호환성은 확인되지 않았습니다.**
+  - 불리언만 허용하고, 그 값은 읽지도 바꾸지도 않습니다. `enabled: false`일 때 Antigravity가 hook을 부르지 않는지는 현장 확인에서 봅니다.
 - **A-I-03 제거 스크립트의 `Remove-Item`**
   - `SilentlyContinue`로 조용히 넘기지 않고, 지우지 못한 파일을 모아 다시 실행하라고 안내합니다.
 - **C-I-01 테스트**
@@ -45,3 +45,18 @@
 - `docs/agent-checksums.md`와 `install.ps1`의 `$ReportSha256`을 갱신했습니다. 저장소 파일과 빌드 결과의 해시가 같습니다.
 - Windows CI(`agent-windows`, `b4ae8d5`): 보고 프로그램 테스트 113개 통과, PowerShell 5.1 구문 오류 0개.
 - 실제 Windows PC 설치·제거는 배포 후 `docs/stage2-field-check.md`로 확인합니다.
+
+## 2차 수정 확인 대응 (`d3cda29` 기준)
+
+Codex 판정: 해결 9건, 부분 해결 5건, 결론 고친 뒤 병합. Antigravity 판정: C-I-07만 부분 해결(색인 누락), 결론 고친 뒤 병합. 두 검수 모두 1차 판단 3가지에 동의했습니다.
+
+| 번호 | 지적 | 조치 | 테스트 |
+|---|---|---|---|
+| J-01 | 회수 배타 잠금을 정리한 뒤 이번 전송은 물러나 마지막 Stop이 남음. 주인 생존을 보지 않음 | 배타 잠금에 PID·주인을 적음. 10초 넘었고 주인이 죽었거나 내용을 못 읽을 때만 치우고 **바로 다시 시도**(최대 3번). 치울 때는 옮긴 뒤 내용을 다시 보고, 남의 새 것이면 되돌림. 내가 건 것만 풂 | `an abandoned reclaim guard and lock left by a crash do not hold back the last Stop`, `an old reclaim guard whose owner is alive is left alone`, `a reclaimer never removes a guard that is not its own` |
+| J-02 | 다른 기기용 대기열 파일을 옮기지 못하면 반복 실행. 한도 초과 파일 삭제도 같은 문제 | `ENOENT`만 처리된 것으로 봄. 다른 오류는 `stoppedBy: 'retry'`로 멈추고 후속 프로세스 없음. 한도 초과 삭제도 같게 처리 | `an event for another device that cannot be moved stops the run without a follow-up`, `over-limit files that cannot be deleted stop the run` |
+| J-03 | `config.json`을 지운 뒤 새 파일을 놓기 전에 실패하면 설정이 사라짐 | 이전 파일은 지우지 않고 같은 폴더의 임시 이름으로 옮겨 둠. 새 파일이 자리 잡고 권한 확인까지 끝난 뒤에만 지움. 실패하면 `finally`에서 되돌림 | `install.ps1 keeps the old config.json until the new one is in place and checked` |
+| J-04 | 보고 프로그램이 없으면 확인 없이 설치 기록까지 지움 | 보고 프로그램이 없고 설치 기록이 있으면 멈춤. 기록·백업을 남기고, 설치를 다시 실행해 복구(도구 질문은 N)한 뒤 제거하라고 안내 | `uninstall.ps1 stops when the program is missing but an install record remains` |
+| J-05 (Antigravity J-01) | 대응표에 적은 `(task_id, at)` 색인이 실제로 없음 | 1차 수정에서 색인을 넣는 명령이 앞 명령의 실패로 실행되지 않았고, 결과를 확인하지 않은 채 대응표에 적었습니다. 005에 `agent_events_task_at ON agent_events(task_id, at DESC, id DESC) WHERE device_id IS NOT NULL` 추가(005는 배포 전). 실행 계획에서 `USE TEMP B-TREE FOR ORDER BY`가 사라지고 이 색인을 씀 | `the task device lookup uses an index without a temporary sort`(실행 계획 검사) |
+
+- 테스트: 서버 309개(이번 8개 추가), 웹 115개, 빌드 통과. `docs/agent-checksums.md`·`$ReportSha256` 갱신.
+- PowerShell 쪽 테스트는 스크립트 구조를 확인합니다. 실제 Windows에서의 권한·종료 코드 동작은 현장 확인에서 봅니다.

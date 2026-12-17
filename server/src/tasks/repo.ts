@@ -54,7 +54,8 @@ export const TASK_SELECT = `
   from tasks t
   join tools tl on tl.slug = t.tool
   left join agent_sessions s on s.id = t.session_id
-  -- 업무마다 마지막으로 이벤트를 보낸 기기, 없으면(이전 데이터) 세션의 기기
+  -- 업무마다 가장 늦게 일어난(at) 이벤트를 보낸 기기, 없으면(이전 데이터) 세션의 기기.
+  -- 늦게 도착한 옛 이벤트는 기기를 바꾸지 않는다. 색인 agent_events_task_at.
   left join devices d on d.id = coalesce(
     (select e.device_id from agent_events e where e.task_id = t.id and e.device_id is not null order by e.at desc, e.id desc limit 1),
     s.device_id)`;

@@ -90,3 +90,23 @@ test('uninstall.ps1 keeps the program and record when hooks remain', () => {
   expect(verify).toBeGreaterThan(0);
   expect(s.slice(verify, removal)).toContain('$LASTEXITCODE -ne 0');
 });
+
+test('install.ps1 keeps the old config.json until the new one is in place and checked', () => {
+  const s = text('install.ps1');
+  const keep = s.indexOf('[IO.File]::Move($configPath, $configOld)');
+  const place = s.indexOf('[IO.File]::Move($configTemp, $configPath)');
+  expect(keep).toBeGreaterThan(0);
+  expect(place).toBeGreaterThan(keep);
+  // 실패하면 이전 설정을 되돌린다
+  expect(s).toMatch(/finally \{[\s\S]*\$configOld[\s\S]*\[IO\.File\]::Move\(\$configOld, \$configPath\)/);
+  expect(s).not.toContain('Remove-Item -LiteralPath $configPath -Force }\n  [IO.File]::Move($configTemp');
+});
+
+test('uninstall.ps1 stops when the program is missing but an install record remains', () => {
+  const s = text('uninstall.ps1');
+  const missing = s.indexOf('} else {', s.indexOf('if (Test-Path -LiteralPath $report)'));
+  const removal = s.indexOf("'aidash-report.cjs', 'install-state.json'");
+  const branch = s.slice(missing, removal);
+  expect(branch).toContain('install-state.json');
+  expect(branch).toContain('return');
+});

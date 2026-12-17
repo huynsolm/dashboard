@@ -38,7 +38,14 @@ try {
       return
     }
   } else {
-    Write-Host '보고 프로그램 파일이 없어 hook 제거를 건너뜁니다. 각 도구 설정에 --biny-ai 항목이 남아 있으면 직접 지우세요.'
+    # 보고 프로그램이 없는데 설치 기록이 남아 있으면 멈춘다. 기록과 백업은 hook을 지울 단서다(검수 J-04).
+    if (Test-Path -LiteralPath (Join-Path $dir 'install-state.json')) {
+      Write-Host '보고 프로그램(aidash-report.cjs)이 없어 hook을 지울 수 없습니다. 백신이 격리했거나 지워졌을 수 있습니다.'
+      Write-Host '설치 기록과 백업은 그대로 두었습니다. 설치를 다시 실행해 보고 프로그램을 복구하고(도구마다 묻는 질문에는 N),'
+      Write-Host '그다음 이 제거를 다시 실행하세요.'
+      return
+    }
+    Write-Host '보고 프로그램 파일과 설치 기록이 없어 hook 제거를 건너뜁니다. 각 도구 설정에 --biny-ai 항목이 남아 있으면 직접 지우세요.'
   }
 
   $failed = @()

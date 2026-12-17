@@ -342,6 +342,67 @@ function abandoned(lock, deps) {
   return !(typeof pid === 'number' && deps.pidAlive(pid));
 }
 
+// 회수용 배타 잠금. 10초 넘게 남아 있고 주인이 죽었거나 내용을 못 읽으면, 회수 중에 죽은 것으로 보고
+// 치운 뒤 바로 다시 시도한다(검수 J-01). 치울 때는 옮겨서 내용을 다시 보고, 남의 새 것이면 되돌린다.
+function takeGuard(guard, mine, owner, deps) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      fs.writeFileSync(guard, mine, { flag: 'wx' });
+      return true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') return false;
+    }
+    let seen;
+    try {
+      if (deps.now() - fs.statSync(guard).mtimeMs <= GUARD_STALE_MS) return false;
+      seen = fs.readFileSync(guard, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      return false;
+    }
+    let pid = null;
+    try {
+      pid = JSON.parse(seen).pid;
+    } catch {
+      pid = null;
+    }
+    if (typeof pid === 'number' && deps.pidAlive(pid)) return false;
+    const moved = `${guard}.stale-${owner}`;
+    try {
+      fs.renameSync(guard, moved);
+    } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      return false;
+    }
+    let now = null;
+    try {
+      now = fs.readFileSync(moved, 'utf8');
+    } catch {
+      now = null;
+    }
+    if (now !== seen) {
+      try {
+        fs.linkSync(moved, guard); // 그 사이 새로 걸린 남의 것: 되돌린다
+      } catch {
+        // 이미 다른 것이 있음
+      }
+      unlinkQuiet(moved);
+      return false;
+    }
+    unlinkQuiet(moved);
+  }
+  return false;
+}
+
+// 내가 건 배타 잠금일 때만 푼다
+function releaseGuard(guard, mine) {
+  try {
+    if (fs.readFileSync(guard, 'utf8') === mine) fs.unlinkSync(guard);
+  } catch {
+    // 이미 없음
+  }
+}
+
 // 잠금: 내용을 다 쓴 임시 파일을 link로 건다(이미 있으면 실패 = 원자적).
 // 수정 시각이 60초 넘게 그대로이고 주인이 죽었거나 내용을 못 읽으면 회수한다.
 function acquireLock(dir, deps) {
@@ -365,18 +426,8 @@ function acquireLock(dir, deps) {
         // 회수는 별도 배타 잠금 안에서만 한다. 판단과 이동 사이에 다른 프로세스가 회수해
         // 새로 건 잠금을 옮기는 일을 막는다(검수 I-02).
         const guard = `${lock}.reclaim`;
-        try {
-          fs.writeFileSync(guard, owner, { flag: 'wx' });
-        } catch (e) {
-          if (e.code !== 'EEXIST') throw e;
-          // 회수 중에 죽은 프로세스의 것이면 치운다. 이번에는 물러나고 다음 전송이 다시 시도한다.
-          try {
-            if (deps.now() - fs.statSync(guard).mtimeMs > GUARD_STALE_MS) fs.unlinkSync(guard);
-          } catch {
-            // 이미 없음
-          }
-          return null;
-        }
+        const mine = JSON.stringify({ pid: process.pid, owner });
+        if (!takeGuard(guard, mine, owner, deps)) return null;
         try {
           if (!abandoned(lock, deps)) return null; // 배타 잠금 안에서 다시 확인
           const stale = `${lock}.stale-${owner}`;
@@ -394,11 +445,7 @@ function acquireLock(dir, deps) {
             return null;
           }
         } finally {
-          try {
-            fs.unlinkSync(guard);
-          } catch {
-            // 없음
-          }
+          releaseGuard(guard, mine);
         }
       } catch (e) {
         if (BUSY.includes(e.code)) return null; // Windows에서 다른 프로세스가 잠금 파일을 잡고 있음: 경합으로 본다
@@ -528,9 +575,18 @@ async function flush(dir, config, deps) {
       const cache = new Map(); // 바퀴마다 새로: 전송 중에 바뀐 브랜치를 다음 이벤트에 반영(검수 I-06)
       if (files.length > QUEUE_MAX) {
         const over = files.slice(0, files.length - QUEUE_MAX);
-        for (const f of over) unlinkQuiet(path.join(q, f));
-        result.dropped += over.length;
-        log(dir, `대기열 한도 ${QUEUE_MAX}건을 넘어 오래된 이벤트 ${over.length}건을 버림`);
+        let removed = 0;
+        for (const f of over) {
+          if (!removeQueued(deps, path.join(q, f))) break;
+          removed++;
+        }
+        result.dropped += removed;
+        if (removed > 0) log(dir, `대기열 한도 ${QUEUE_MAX}건을 넘어 오래된 이벤트 ${removed}건을 버림`);
+        if (removed < over.length) {
+          result.stoppedBy = 'retry'; // 지우지 못함: 같은 일을 되풀이하지 않게 멈춘다(검수 J-02)
+          log(dir, '한도를 넘은 대기열 파일을 지우지 못해 멈춤');
+          break;
+        }
         files = files.slice(over.length);
       }
       for (let i = 0; i < files.length && result.stoppedBy === null; i += BATCH) {
@@ -563,11 +619,16 @@ async function flush(dir, config, deps) {
           if (t.server !== config.server || t.deviceId !== config.deviceId) {
             fs.mkdirSync(path.join(dir, 'queue-orphaned'), { recursive: true });
             try {
-              fs.renameSync(file, path.join(dir, 'queue-orphaned', f));
+              op(deps, 'renameSync')(file, path.join(dir, 'queue-orphaned', f));
               result.orphaned++;
               log(dir, '보낼 곳이 지금 설정과 다른 이벤트 1건을 queue-orphaned로 옮김');
-            } catch {
-              // 이미 옮겨짐
+            } catch (e) {
+              if (e.code !== 'ENOENT') {
+                // 옮기지 못함: 되풀이하지 않게 멈추고 후속 전송도 띄우지 않는다(검수 J-02)
+                result.stoppedBy = 'retry';
+                log(dir, `다른 기기용 대기열 파일을 옮기지 못해 멈춤(${e.code})`);
+                break;
+              }
             }
             continue;
           }

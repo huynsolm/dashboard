@@ -27,7 +27,7 @@ const queued = (dir: string) => (existsSync(join(dir, 'queue')) ? readdirSync(jo
 const readQ = (dir: string, f: string) => JSON.parse(readFileSync(join(dir, 'queue', f), 'utf8'));
 
 type Req = { url: string; headers: Record<string, string>; body: any };
-function deps(opts: { codes?: (number | 'throw')[]; onFetch?: (n: number) => void; git?: (cwd: string, args: string[]) => string | null; clock?: { t: number }; pidAlive?: boolean; owner?: string; hooks?: any; fs?: any } = {}) {
+function deps(opts: { codes?: (number | 'throw')[]; onFetch?: (n: number) => void; git?: (cwd: string, args: string[]) => string | null; clock?: { t: number }; pidAlive?: boolean; owner?: string; hooks?: any; fs?: any; alive?: (pid: number) => boolean } = {}) {
   const reqs: Req[] = [];
   const clock = opts.clock ?? { t: BASE };
   const followUps: number[] = [];
@@ -45,7 +45,7 @@ function deps(opts: { codes?: (number | 'throw')[]; onFetch?: (n: number) => voi
       return opts.git ? opts.git(cwd, args) : null;
     },
     now: () => clock.t,
-    pidAlive: () => opts.pidAlive ?? false,
+    pidAlive: (pid: number) => (opts.alive ? opts.alive(pid) : (opts.pidAlive ?? false)),
     ownerId: () => opts.owner ?? 'me',
     spawnFollowUp: () => followUps.push(1),
     hooks: opts.hooks ?? {},
@@ -440,5 +440,72 @@ describe('review fixes', () => {
     put(dir);
     await flush(dir, CONFIG, ok.d);
     expect(ok.reqs[0].body.remote).toBe('github.com/a/b');
+  });
+});
+
+describe('review fixes 2', () => {
+  const guardPath = (dir: string) => join(dir, 'flush.lock.reclaim');
+  const writeGuard = (dir: string, content: string, ageMs: number) => {
+    writeFileSync(guardPath(dir), content);
+    const sec = (BASE - ageMs) / 1000;
+    utimesSync(guardPath(dir), sec, sec);
+  };
+
+  test('an abandoned reclaim guard and lock left by a crash do not hold back the last Stop', async () => {
+    const dir = tempDir();
+    put(dir);
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    writeGuard(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 11_000);
+    const { d, reqs } = deps({ pidAlive: false });
+    expect((await flush(dir, CONFIG, d)).sent).toBe(1);
+    expect(reqs).toHaveLength(1);
+    expect(existsSync(guardPath(dir))).toBe(false);
+  });
+
+  test('an old reclaim guard whose owner is alive is left alone', async () => {
+    const dir = tempDir();
+    put(dir);
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    writeGuard(dir, JSON.stringify({ pid: 999, owner: 'busy' }), 11_000);
+    const { d } = deps({ alive: (pid) => pid === 999 });
+    expect((await flush(dir, CONFIG, d)).stoppedBy).toBe('locked');
+    expect(JSON.parse(readFileSync(guardPath(dir), 'utf8')).owner).toBe('busy');
+  });
+
+  test('a reclaimer never removes a guard that is not its own', () => {
+    const dir = tempDir();
+    writeLock(dir, JSON.stringify({ pid: 12345, owner: 'dead' }), 61_000);
+    const owner = acquireLock(
+      dir,
+      deps({
+        owner: 'A',
+        // A가 배타 잠금을 쥔 사이 누군가 그 파일을 바꿔 놓았다
+        hooks: { afterReclaimRename: () => writeFileSync(guardPath(dir), JSON.stringify({ pid: 1, owner: 'other' })) },
+      }).d,
+    );
+    expect(owner).toBe('A');
+    expect(JSON.parse(readFileSync(guardPath(dir), 'utf8')).owner).toBe('other');
+  });
+
+  test('an event for another device that cannot be moved stops the run without a follow-up', async () => {
+    const dir = tempDir();
+    const f = put(dir, { target: { server: CONFIG.server, deviceId: 99 } });
+    const fsx = { renameSync: (from: string, to: string) => { if (to.includes('queue-orphaned')) throw errno('EBUSY'); } };
+    const { d, followUps } = deps({ fs: fsx });
+    const r = await flush(dir, CONFIG, d);
+    expect(r).toMatchObject({ orphaned: 0, stoppedBy: 'retry' });
+    expect(followUps).toEqual([]);
+    expect(queued(dir)).toEqual([basename(f)]);
+  });
+
+  test('over-limit files that cannot be deleted stop the run', async () => {
+    const dir = tempDir();
+    for (let i = 0; i < 502; i++) put(dir);
+    const fsx = { unlinkSync: () => { throw errno('EPERM'); } };
+    const { d, reqs, followUps } = deps({ fs: fsx });
+    const r = await flush(dir, CONFIG, d);
+    expect(r.stoppedBy).toBe('retry');
+    expect(reqs).toHaveLength(0);
+    expect(followUps).toEqual([]);
   });
 });
