@@ -340,6 +340,23 @@ export function furnitureSheet(item: 'desk' | 'monitor' | 'plant' | 'coffee' | '
       const lit = put(clone(frames[0]), [[4, 7], [5, 7], [6, 7], [4, 8], [5, 8], [7, 8], [8, 8]], 'B');
       frames = [frames[0], lit];
     }
+    if (item === 'window') {
+      // 밤: 달과 별, 낮: 해와 구름
+      const g = clone(frames[0]);
+      if (on) {
+        put(g, [[2, 2], [5, 4], [10, 2], [13, 9], [3, 9], [11, 4]], 'S');
+        put(g, [[12, 1], [13, 1], [12, 2], [13, 3], [14, 3], [12, 3]], 'M');
+      } else {
+        put(g, [[2, 1], [3, 1], [2, 2], [3, 2]], 'Y');
+        put(g, [[9, 3], [10, 3], [11, 3], [8, 4], [9, 4], [10, 4], [11, 4], [12, 4], [3, 9], [4, 9], [2, 10], [3, 10], [4, 10], [5, 10]], 'C');
+      }
+      frames = [g];
+    }
+    if (item === 'plant') {
+      const sway = put(clone(frames[0]), [[7, 1], [5, 2], [10, 2]], '.');
+      put(sway, [[8, 1], [6, 2], [11, 2]], 'l');
+      frames = [frames[0], frames[0], sway];
+    }
     if (item === 'coffee' && on) {
       const steam = put(clone(frames[0]), [[7, 0], [8, 1]], 'w');
       frames = [frames[0], steam];
@@ -359,7 +376,11 @@ export function furnitureSheet(item: 'desk' | 'monitor' | 'plant' | 'coffee' | '
       w: '#e5e7eb',
       x: '#c0504d',
       z: '#4f81bd',
-      v: on ? '#1c2747' : '#bfe2ff',
+      v: on ? '#16213f' : '#a9d8ff',
+      S: '#f5f1c8',
+      M: '#ffe9a3',
+      Y: '#ffd24a',
+      C: '#ffffff',
     };
     return { url: svgSheet(frames, pal), frames: frames.length };
   });

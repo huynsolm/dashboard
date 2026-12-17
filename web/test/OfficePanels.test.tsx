@@ -127,3 +127,30 @@ test('세션 패널 줄을 누르면 같은 상세 패널', async () => {
   fireEvent.click(within(panel).getByRole('button', { name: /Claude Code #2/ }));
   expect(await screen.findByRole('dialog', { name: '배너 문구' })).toBeTruthy();
 });
+
+test('세션 목록 버튼은 아래 창으로 세션 목록을 열고 닫는다', async () => {
+  render(<Office night={false} />);
+  await screen.findByRole('heading', { name: '4F 개발팀' });
+  fireEvent.click(screen.getByRole('button', { name: '세션 목록' }));
+  const sheet = screen.getByRole('dialog', { name: '세션 목록' });
+  expect(within(sheet).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['가람', '하늘']);
+  fireEvent.click(within(sheet).getByRole('button', { name: /Claude Code #2/ }));
+  expect(screen.queryByRole('dialog', { name: '세션 목록' })).toBeNull();
+  expect(await screen.findByRole('dialog', { name: '배너 문구' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: '세션 목록' }));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: '세션 목록' })).toBeNull();
+});
+
+test('기다리는 업무 바는 접고 펼 수 있다', async () => {
+  data = office({ tools: [otool({ seats: [seat({ task: t2 })] })], waitingForMe: [t2] });
+  render(<Office night={false} />);
+  const bar = await screen.findByRole('region', { name: '나를 기다리는 업무' });
+  const toggle = within(bar).getByRole('button', { name: /나를 기다리는 업무/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(within(bar).getByText(/배너 문구/)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(within(bar).queryByText(/배너 문구/)).toBeNull();
+});

@@ -8,13 +8,19 @@ import { elapsedText } from './model';
 export function WaitingBar(props: { tasks: OfficeTask[]; now: Date; demo: boolean; onDetail: (t: OfficeTask) => void }) {
   const { tasks } = props;
   const [all, setAll] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const shown = all ? tasks : tasks.slice(0, 1);
   return (
-    <section className="waiting-bar" aria-label="나를 기다리는 업무">
+    <section className={`waiting-bar${expanded ? '' : ' collapsed'}${tasks.length ? ' has-items' : ''}`} aria-label="나를 기다리는 업무">
       <h2 className="waiting-head">
-        <span aria-hidden="true">🔔 </span>나를 기다리는 업무 <span className="num">{tasks.length}</span>
+        <button type="button" className="waiting-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <span aria-hidden="true">🔔 </span>나를 기다리는 업무 <span className="num count">{tasks.length}</span>
+          <span className="chev" aria-hidden="true">
+            {expanded ? '▾' : '▴'}
+          </span>
+        </button>
       </h2>
-      {tasks.length === 0 ? (
+      {!expanded ? null : tasks.length === 0 ? (
         <p className="muted">지금 기다리는 것 없음</p>
       ) : (
         <ul className="waiting-list">
@@ -36,7 +42,7 @@ export function WaitingBar(props: { tasks: OfficeTask[]; now: Date; demo: boolea
           ))}
         </ul>
       )}
-      {tasks.length > 1 && (
+      {expanded && tasks.length > 1 && (
         <button type="button" className="btn small ghost" onClick={() => setAll(!all)}>
           {all ? '접기' : '전체 보기'}
         </button>

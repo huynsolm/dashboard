@@ -49,7 +49,9 @@ export function Floor(props: { id: FloorId; label: string; tools: OfficeTool[]; 
   return (
     <section className={`floor floor-${props.id}`} aria-labelledby={`floor-${props.id}`}>
       <header className="floor-head">
-        <h2 id={`floor-${props.id}`}>{props.label}</h2>
+        <h2 id={`floor-${props.id}`}>
+          <span className="floor-no">{props.label.split(' ')[0]}</span> <span className="floor-name">{props.label.split(' ').slice(1).join(' ')}</span>
+        </h2>
         {conflictsHere >= 2 && (
           <span className="conflict-line" role="note">
             ⇄ 충돌 주의

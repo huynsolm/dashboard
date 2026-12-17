@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Desk } from '../office/Desk';
 import { DetailPanel } from '../office/DetailPanel';
-import { SessionPanel } from '../office/SessionPanel';
+import { SessionList, SessionPanel } from '../office/SessionPanel';
 import { Floor } from '../office/Floor';
 import { floorsOf, VIEW_KEY, type CountKey } from '../office/model';
 import { TopBar } from '../office/TopBar';
@@ -56,6 +56,14 @@ export function Office({ night }: { night: boolean }) {
   // 고른 자리. 실시간 갱신이 오면 같은 업무를 현재 데이터에서 다시 찾는다(없으면 마지막 모습 유지).
   const [picked, setPicked] = useState<{ seat: Seat; tool: OfficeTool } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  // 좁은 화면의 '세션 목록' 아래 창
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  useEffect(() => {
+    if (!sessionsOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSessionsOpen(false);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [sessionsOpen]);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) first.current = false;
@@ -97,6 +105,11 @@ export function Office({ night }: { night: boolean }) {
         </div>
       )}
       <TopBar office={office} live={live} demo={demo} filter={filter} onFilter={setFilter} onDemo={toggleDemo} onBoard={toBoard} />
+      {office && (
+        <button type="button" className="btn sessions-btn" onClick={() => setSessionsOpen(true)}>
+          세션 목록
+        </button>
+      )}
       {error && <p className="error">{error}</p>}
       {office && (
         <>
@@ -107,7 +120,9 @@ export function Office({ night }: { night: boolean }) {
               ))}
               <section className="floor floor-lobby" aria-labelledby="floor-lobby">
                 <header className="floor-head">
-                  <h2 id="floor-lobby">1F 대표실</h2>
+                  <h2 id="floor-lobby">
+                    <span className="floor-no">1F</span> <span className="floor-name">대표실</span>
+                  </h2>
                 </header>
                 <div className="floor-room lobby-room">
                   <Desk tool={ME} seat={{ sessionId: null, seatNo: 1, task: null, justDone: false }} now={now} demo={demo} onOpen={() => {}} highlight={false} />
@@ -125,6 +140,26 @@ export function Office({ night }: { night: boolean }) {
             <SessionPanel office={office} onOpen={open} />
           </div>
           <WaitingBar tasks={office.waitingForMe} now={now} demo={demo} onDetail={detail} />
+        </>
+      )}
+      {sessionsOpen && office && (
+        <>
+          <div className="panel-backdrop" onMouseDown={() => setSessionsOpen(false)} />
+          <div className="detail-panel sheet session-sheet" role="dialog" aria-label="세션 목록">
+            <header className="panel-head">
+              <h2>세션 목록</h2>
+              <button type="button" className="btn small ghost" aria-label="닫기" onClick={() => setSessionsOpen(false)}>
+                ✕
+              </button>
+            </header>
+            <SessionList
+              office={office}
+              onOpen={(s, t) => {
+                setSessionsOpen(false);
+                open(s, t);
+              }}
+            />
+          </div>
         </>
       )}
       {shown && <DetailPanel key={`${demo ? 'demo' : 'real'}-${picked!.tool.slug}-${picked!.seat.task?.id ?? 'none'}-${picked!.seat.task?.startedAt ?? ''}`} taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
