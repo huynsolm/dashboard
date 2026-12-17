@@ -96,3 +96,15 @@ test('initialView', () => {
   expect(initialView('/', null)).toBeNull();
   expect(initialView('/tools', 'board')).toBeNull();
 });
+
+test('seatCategory는 위쪽 개수와 같은 기준', async () => {
+  const { seatCategory } = await import('../src/office/model');
+  expect(seatCategory(otool(), seat({ task: otask({ displayStatus: 'running' }) }))).toBe('running');
+  expect(seatCategory(otool(), seat({ task: otask({ displayStatus: 'approval' }) }))).toBe('waiting');
+  expect(seatCategory(otool(), seat({ task: otask({ displayStatus: 'waiting' }) }))).toBe('waiting');
+  expect(seatCategory(otool(), seat({ task: otask({ displayStatus: 'error' }) }))).toBe('error');
+  expect(seatCategory(otool(), seat({ task: otask({ displayStatus: 'stale' }) }))).toBe('attention');
+  expect(seatCategory(otool(), seat())).toBe('idle');
+  expect(seatCategory(otool({ connection: 'offline' }), seat())).toBe('offline');
+  expect(seatCategory(otool({ autoCollect: false, connection: 'manual' }), seat({ task: otask({ displayStatus: 'waiting' }) }))).toBe('idle');
+});

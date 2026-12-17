@@ -18,14 +18,21 @@ export function ExternalLink({ link, className }: { link: LinkView; className?: 
   );
 }
 
-export function LinkButtons({ links, copy = true }: { links: LinkView[]; copy?: boolean }) {
+// disabled: 미리보기처럼 진짜 주소를 열거나 복사하면 안 될 때. 링크 대신 눌리지 않는 버튼을 그린다.
+export function LinkButtons({ links, copy = true, disabled = false }: { links: LinkView[]; copy?: boolean; disabled?: boolean }) {
   if (!links.length) return null;
   return (
     <div className="links">
       {links.map((l) => (
         <span key={`${l.kind}-${l.id}`} className={`link lt-${l.type}`}>
-          <ExternalLink link={l} className="link-open" />
-          {copy && <CopyButton text={l.url} label="⧉" ariaLabel={`${l.label} 주소 복사`} className="link-copy" />}
+          {disabled ? (
+            <button type="button" className="link-open" disabled>
+              {l.label}
+            </button>
+          ) : (
+            <ExternalLink link={l} className="link-open" />
+          )}
+          {copy && <CopyButton text={l.url} label="⧉" ariaLabel={`${l.label} 주소 복사`} className="link-copy" disabled={disabled} />}
         </span>
       ))}
     </div>

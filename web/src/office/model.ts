@@ -88,3 +88,15 @@ export const VIEW_KEY = 'officeView';
 export function initialView(path: string, stored: string | null): string | null {
   return path === '/' && stored === 'board' ? '/board' : null;
 }
+
+export type CountKey = keyof Office['counts'];
+
+// 위쪽 개수 칩과 같은 기준(서버 counts와 같다). 수동 도구는 늘 휴식이다.
+export function seatCategory(tool: OfficeTool, seat: Seat): CountKey {
+  const d = tool.autoCollect ? seat.task?.displayStatus : undefined;
+  if (d === 'running') return 'running';
+  if (d === 'approval' || d === 'waiting') return 'waiting';
+  if (d === 'error') return 'error';
+  if (d === 'stale' || d === 'unconfirmed') return 'attention';
+  return tool.connection === 'offline' ? 'offline' : 'idle';
+}

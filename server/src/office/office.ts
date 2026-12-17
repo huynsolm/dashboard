@@ -99,7 +99,7 @@ export function getOffice(db: Database, now: Date): Office {
   const counts = { running: 0, waiting: 0, error: 0, attention: 0, idle: 0, offline: 0 };
   for (const t of tools)
     for (const s of t.seats) {
-      const d = s.task?.displayStatus;
+      const d = t.autoCollect ? s.task?.displayStatus : undefined; // 수동 도구는 늘 휴식
       if (d === 'running') counts.running++;
       else if (d === 'approval' || d === 'waiting') counts.waiting++;
       else if (d === 'error') counts.error++;

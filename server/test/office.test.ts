@@ -147,3 +147,11 @@ test('GET /api/office는 로그인이 필요하다', async () => {
   expect(res.statusCode).toBe(200);
   expect(res.json().tools).toHaveLength(7);
 });
+
+test('수동 도구 자리는 업무 상태와 상관없이 휴식으로 센다', () => {
+  const db = memDb();
+  mkTask(db, { tool: 'gemini', session: null, status: 'waiting', lastEventAt: ago(10) });
+  const c = getOffice(db, NOW).counts;
+  expect(c.waiting).toBe(0);
+  expect(c.idle).toBe(2);
+});
