@@ -17,7 +17,7 @@
 .floor-room { display: flex; align-items: flex-end; gap: 12px; padding: 8px 12px 12px; position: relative; }
 .floor-seats { display: flex; flex-wrap: wrap; gap: 10px; flex: 1; align-items: flex-end; }
 .tool-group { display: flex; gap: 8px; align-items: flex-end; }
-.seat { width: 112px; display: flex; flex-direction: column; align-items: center; }
+.seat { width: 128px; display: flex; flex-direction: column; align-items: center; }
 .desk { position: relative; width: 64px; height: 64px; border: 0; background: none; padding: 0; cursor: pointer; }
 .desk:disabled { cursor: default; }
 .sprite { display: block; image-rendering: pixelated; background-repeat: no-repeat; background-size: calc(var(--frames) * 64px) 64px; width: 64px; height: 64px; }
@@ -43,7 +43,7 @@
 .decor { display: flex; gap: 4px; margin-left: auto; }
 .window { width: 64px; height: 64px; }
 .lobby-stats { display: flex; gap: 12px; align-items: center; }
-.lobby-stat { background: var(--chip); border-radius: 8px; padding: 6px 10px; color: var(--text); text-decoration: none; }
+.lobby-stat { white-space: nowrap; background: var(--chip); border-radius: 8px; padding: 6px 10px; color: var(--text); text-decoration: none; }
 .waiting-bar { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; background: var(--card); }
 .waiting-head { font-size: 14px; margin: 0 0 6px; }
 .waiting-list { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -77,3 +77,13 @@
 .panel-sub { font-size: 13px; margin: 4px 0 0; }
 .events { margin: 0; padding-left: 18px; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .notes { white-space: pre-wrap; margin: 0; font-size: 13px; }
+@media (max-width: 719px) {
+  .office-body { flex-direction: column; align-items: stretch; }
+  .session-panel { width: auto; }
+  .floor-seats, .tool-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
+  .tool-group { grid-column: 1 / -1; }
+  .seat { width: auto; }
+  .lobby-room { flex-direction: row; align-items: center; }
+  .lobby-stats { flex-direction: column; align-items: stretch; }
+  .office-meta { margin-left: 0; }
+}
