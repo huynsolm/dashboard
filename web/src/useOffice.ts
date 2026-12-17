@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { get } from './api';
 import { useLive } from './useLive';
+import { demoOffice } from './office/demo';
 import type { Office } from './types';
 
-// 오피스 데이터. demo이면 서버를 부르지 않는다(미리보기 시나리오는 Task 4에서 연결).
+// 오피스 데이터. demo이면 서버를 부르지 않고 고정 시나리오를 4초마다 한 장면씩 넘긴다.
 export function useOffice(opts: { demo: boolean }): { office: Office | null; error: string; live: boolean; reload: () => void } {
   const { demo } = opts;
   const [office, setOffice] = useState<Office | null>(null);
@@ -20,8 +21,16 @@ export function useOffice(opts: { demo: boolean }): { office: Office | null; err
   }, [demo]);
 
   useEffect(() => {
-    if (demo) setOffice(null);
-    else load();
+    if (!demo) {
+      setOffice(null);
+      load();
+      return;
+    }
+    let step = 0;
+    setOffice(demoOffice(step, new Date()));
+    setError('');
+    const timer = setInterval(() => setOffice(demoOffice(++step, new Date())), 4_000);
+    return () => clearInterval(timer);
   }, [demo, load]);
 
   const { live } = useLive(load, !demo);
