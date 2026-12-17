@@ -68,7 +68,7 @@ export function ProjectEdit({ id }: { id: number | null }) {
   const remove = async () => {
     if (!confirm(`'${name}' 프로젝트를 삭제할까요? 작업은 미분류로 남습니다.`)) return;
     await del(`/api/projects/${id}`);
-    navigate('/');
+    navigate('/board');
   };
   const move = (i: number, d: number) =>
     setLinks((ls) => {

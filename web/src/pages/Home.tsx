@@ -5,7 +5,8 @@ import { ProjectCard } from '../components/ProjectCard';
 import { RecentTasks } from '../components/RecentTasks';
 import { TaskRow } from '../components/TaskRow';
 import { shortDate } from '../labels';
-import { onInternalClick } from '../router';
+import { navigate, onInternalClick } from '../router';
+import { VIEW_KEY } from '../office/model';
 import { useBoard } from '../useBoard';
 
 export function Home() {
@@ -20,6 +21,22 @@ export function Home() {
   };
   return (
     <div className="home">
+      <div className="view-toggle" role="group" aria-label="보기">
+        <button
+          type="button"
+          className="btn small ghost"
+          aria-pressed="false"
+          onClick={() => {
+            localStorage.setItem(VIEW_KEY, 'office');
+            navigate('/');
+          }}
+        >
+          오피스
+        </button>
+        <button type="button" className="btn small" aria-pressed="true">
+          보드
+        </button>
+      </div>
       <div className="toolbar">
         <div className="counts">
           {board.counts.approval > 0 && <span className="pill warn">승인 대기 {board.counts.approval}</span>}

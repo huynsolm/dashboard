@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { get, post, setUnauthorizedHandler } from './api';
 import { Home } from './pages/Home';
+import { Office } from './pages/Office';
+import { initialView, VIEW_KEY } from './office/model';
 import { Login } from './pages/Login';
 import { ManualTask } from './pages/ManualTask';
 import { ProjectEdit } from './pages/ProjectEdit';
@@ -28,14 +30,15 @@ function useTheme(): [Theme, boolean, () => void] {
 }
 
 const MENU = [
-  { href: '/', label: '홈/프로젝트', icon: '⌂' },
+  { href: '/', label: '오피스', icon: '▦' },
   { href: '/tools', label: 'AI & 비용', icon: '◈' },
   { href: '/settings', label: '설정', icon: '⚙' },
 ];
 
 function Page({ path }: { path: string }) {
   let m: RegExpMatchArray | null;
-  if (path === '/') return <Home />;
+  if (path === '/') return <Office />;
+  if (path === '/board') return <Home />;
   if (path === '/tools') return <Tools />;
   if (path === '/settings') return <Settings />;
   if (path === '/projects/new') return <ProjectEdit key="new" id={null} />;
@@ -45,7 +48,14 @@ function Page({ path }: { path: string }) {
   return <p className="pad">페이지를 찾을 수 없습니다.</p>;
 }
 
+// 앱을 처음 열 때 / 로 들어왔고 마지막으로 고른 보기가 보드면 한 번만 /board로 바꾼다.
+function restoreView(): void {
+  const to = initialView(location.pathname, localStorage.getItem(VIEW_KEY));
+  if (to) history.replaceState(null, '', to);
+}
+
 export function App() {
+  useState(restoreView);
   const path = usePath();
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [theme, dark, toggleTheme] = useTheme();
@@ -57,7 +67,7 @@ export function App() {
   }, []);
   if (authed === null) return null;
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
-  const active = (href: string) => (href === '/' ? path === '/' || path.startsWith('/projects') || path.startsWith('/tasks') : path.startsWith(href));
+  const active = (href: string) => (href === '/' ? path === '/' || path === '/board' || path.startsWith('/projects') || path.startsWith('/tasks') : path.startsWith(href));
   return (
     <>
       <header className="top">
