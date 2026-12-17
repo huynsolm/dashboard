@@ -14,7 +14,7 @@
 
 **Tech Stack:** 기존 그대로(Fastify 5, better-sqlite3, zod, Vitest / React 19, Vite). 보고 프로그램은 Node 18+ 표준 모듈만(`fs`, `path`, `child_process`, `crypto`, `os`, 전역 `fetch`). 설치 스크립트는 Windows PowerShell 5.1.
 
-**Spec:** `docs/superpowers/specs/2026-12-17-stage2-windows-collector-design.md` (검수 반영 개정판). 검수 대응표: `docs/review-response-stage2-plan.md`
+**Spec:** `docs/superpowers/specs/2026-12-17-stage2-windows-collector-design.md` (검수 1·2차 반영 개정판). 검수 대응표: `docs/review-response-stage2-plan.md`
 
 ## Global Constraints
 
@@ -32,7 +32,7 @@
 ## Review Focus
 
 1. **전송 중에 마지막 `Stop`이 들어옴**(다른 전송 프로세스는 잠금 때문에 바로 끝남): 다음 hook이 없어도 도착해야 한다. 테스트: Task 3 `전송 중에 들어온 Stop도 다음 hook 없이 보낸다`.
-2. **잠금 경쟁**(전송이 60초 넘게 걸리거나 프로세스가 죽음): 중복 실행이 없고, 남의 잠금을 지우지 않고, 죽은 잠금은 회수한다. 테스트: Task 3 `잠금` 묶음.
+2. **잠금 경쟁**(전송이 60초 넘게 걸림, 프로세스가 죽음, 잠금 파일이 비었거나 깨짐, 두 프로세스가 동시에 회수): 중복 실행이 없고, 남의 잠금을 지우지 않고, 죽은 잠금은 회수한다. 테스트: Task 3 `잠금` 묶음.
 3. **BOM이 붙었거나 깨졌거나 구조가 틀린 설정 파일:** BOM은 벗기고 읽는다. JSON이 아니거나 `hooks`가 객체가 아니면 그 도구는 건너뛰고 파일을 건드리지 않는다. 테스트: Task 4 `BOM은 읽고, 깨진 JSON은 건드리지 않는다`.
 4. **한글이나 공백이 든 Windows 사용자 이름**(`C:/Users/홍 길동`): 명령 문자열이 그대로 보존되고, 다시 설치해도 중복되지 않는다. 테스트: Task 4 `한글·공백 경로도 한 번만 들어간다`, Windows CI.
 5. **git 원격 주소가 로컬 경로이거나 토큰을 품음:** 서버로 경로나 인증 정보가 가지 않는다. 테스트: Task 3 `원격 주소는 정규화한 값만 보낸다`.
@@ -128,6 +128,8 @@
     - Claude Code `UserPromptSubmit`, 입력 `{session_id:'s1', cwd:'C:/w', prompt:'첫 줄\n둘째'}` → `{tool:'claude-code', event:'UserPromptSubmit', sessionId:'s1', cwd:'C:/w', target:{server, deviceId}}`. `eventId`는 주입한 uuid, `at`은 now ISO, `seq`는 주입한 값의 20자리 0 채움. **`title` 키가 없다.**
     - Antigravity 하위 에이전트 `{conversationId:'c2', rootConversationId:'c1'}` → `null`.
     - **Antigravity 작업 시작은 Stop 전까지 한 번:** 같은 `stateDir`로 `PreInvocation`(`conversationId:'c1'`, `invocationNum:0`) → 이벤트, 다시 `PreInvocation`(`invocationNum:1`) → `null`, `Stop`(`terminationReason:'ERROR'`) → `terminationReason:'ERROR'`인 이벤트, 그다음 `PreInvocation`(`invocationNum:2`) → 다시 이벤트.
+    - **Stop 없이 끝난 뒤 재개:** 표시가 남은 상태에서 `SessionStart`(`c1`) → 이벤트이고 표시가 지워져, 다음 `PreInvocation`(`invocationNum:3`) → 이벤트. 표시가 남은 상태의 `PreInvocation`(`invocationNum:0`) → 이벤트. 표시의 만든 시각이 3시간 1분 전이면 `PreInvocation`(`invocationNum:5`) → 이벤트.
+    - `buildEvent`는 표시를 만들지 않는다(대기열 쓰기 뒤 `main`이 `markStarted`로 만든다). `enqueue`가 실패하는 자식 프로세스 실행에서는 `state/`가 비어 있다.
     - Antigravity `PreInvocation`에 `workspacePaths:['C:/p']` → `cwd:'C:/p'`.
     - 세션 ID가 없는 입력, 문자열 입력, `null` → `null`.
   - **`readStdin`:**
@@ -136,7 +138,7 @@
     - 닫히지 않는 스트림은 500ms 뒤 `reason:'timeout'`이고, 이미 받은 내용이 JSON이면 그 텍스트를 준다.
   - **`enqueue`:**
     - 파일 이름이 `/^\d{13}-\d{20}-[0-9a-f-]{36}\.json$/`이다.
-    - 같은 밀리초에 seq 1·2로 넣은 두 파일은 이름순으로 1이 먼저다.
+    - 같은 밀리초에 seq 1·2로 넣은 두 파일은 이름순으로 1이 먼저다(대기열에 들어온 순서. 실제 발생 순서 보장은 하지 않음).
     - 내용을 다시 읽으면 같은 객체이고, `.tmp` 파일이 남지 않는다.
   - **자식 프로세스 실행** (`node aidash-report.cjs --biny-ai claude-code Stop`, env `BINY_AI_DIR=<임시폴더>`, config 파일 미리 작성, 서버 주소는 닫힌 포트):
     - stdin에 `{"session_id":"s1","cwd":"/tmp"}`를 쓰고 닫으면 300ms 안에 끝나고, stdout이 정확히 `{}`, 종료 코드 0, `queue/` 파일 1개.
@@ -147,7 +149,7 @@
 - [ ] **Step 2: 실행해 실패를 확인한다.** `cd server && npx vitest run test/agent/hook.test.ts`. 기대: 함수가 없어서 FAIL.
 - [ ] **Step 3: 구현한다.**
   - `seq` 기본값은 `process.hrtime.bigint()`(Windows·Linux 모두 시스템 전체 단조 시계).
-  - Antigravity 표시 파일은 `state/ag-<sha256(conversationId) 앞 16자>`. `PreInvocation`은 없으면 만들고 보냄, 있으면 `null`. `Stop`은 지우고 보냄.
+  - Antigravity 표시 파일은 `state/ag-<sha256(conversationId) 앞 16자>`, 내용 `{createdAt}`. `PreInvocation`은 표시가 없거나, 3시간 지났거나, `invocationNum === 0`이면 보냄, 아니면 `null`. `SessionStart`·`Stop`은 표시를 지우고 보냄. 표시 만들기는 `markStarted(stateDir, conversationId, now)`로 `enqueue` 성공 뒤에 한다.
   - `spawnFlush`는 `spawn(process.execPath, [__filename, '--flush'], { detached: true, stdio: 'ignore', windowsHide: true })`에 `on('error', 기록)`을 달고 `.unref()`.
   - 모든 예외는 `log(dir, msg)`로 기록하고 삼킨다. `log`는 256KB를 넘으면 뒤쪽 128KB만 남긴다. 입력 원문과 토큰은 기록하지 않는다.
 - [ ] **Step 4: 실행해 통과를 확인한다.** 기대: PASS.
@@ -169,6 +171,8 @@
   normalizeRemote(url: string): string | null       // 서버와 같은 규칙. 'https://u:t@github.com/A/b.git?x=1' → 'github.com/a/b'
   acquireLock(dir, deps): string | null              // 소유자 ID 또는 null
   releaseLock(dir, owner: string): void              // 내 잠금일 때만 지움
+  // FlushDeps에 spawnFollowUp(): void 추가 — 오류 없이 끝났는데 파일이 남으면 한 번 부름
+  // FlushDeps.now()는 잠금 수정 시각 비교에도 쓴다(테스트는 utimesSync로 잠금 시각을 조절)
   status(dir): { queued: number; orphaned: number }  // '--status' 출력용
   // '--flush' 진입점은 실제 fetch와 execFileSync('git', ['-C', cwd, ...], {timeout:2000})로 flush를 부른다
   ```
@@ -179,7 +183,9 @@
     - 헤더는 `authorization: Bearer <token>`, `content-type: application/json`. URL은 `<server>/api/events`.
     - 본문 키는 `['eventId','tool','event','sessionId','at','remote','branch','terminationReason']`의 부분집합이다. `cwd`, `seq`, `target`, `title`은 없다.
   - **git 정보:**
-    - 전송 전에 모든 파일의 git 정보를 먼저 채운다: 가짜 fetch가 첫 요청을 받을 때 이미 두 파일 모두 `gitDone:true`이고 `cwd`가 없다.
+    - 20개씩 묶어 채우고 보낸다: 대기열 25개면 가짜 fetch가 첫 요청을 받을 때 앞 20개는 `gitDone:true`이고 `cwd`가 없으며, 뒤 5개는 아직 `cwd`가 있다.
+    - 같은 작업 폴더의 파일 25개면 git은 폴더당 명령 두 번만 불린다.
+    - git이 throw하거나 `null`을 주는 폴더의 이벤트도 `remote`·`branch` 없이 보내지고(`sent`에 포함), 다른 폴더 이벤트 전송을 막지 않는다.
     - 채운 값은 다시 계산하지 않는다: 첫 flush가 429로 멈춘 뒤 git이 다른 브랜치를 주어도, 두 번째 flush의 본문은 처음 브랜치다.
     - `rev-parse --abbrev-ref HEAD`가 `HEAD`를 주면 `branch`가 없다. git이 `null`을 주면 두 필드가 없다.
   - `원격 주소는 정규화한 값만 보낸다`(Review Focus 5): 아래 입력마다 `normalizeRemote` 결과가 서버 `normalizeRemote`와 같고, 본문 `remote`는 그 값(또는 없음)이다.
@@ -193,20 +199,25 @@
     - `401이면 멈추고 남기며 로그에 토큰 문제를 적는다`: 첫 요청이 401 → `stoppedBy:401`, 파일 2개 그대로, `agent.log`에 `토큰`이 들어 있다.
     - 429 / 503 / fetch가 throw → `stoppedBy:'retry'`, 남은 파일 그대로. 다음 flush에서 **같은 eventId**로 다시 간다.
   - **대기열 관리:**
-    - 501개를 넣고 flush → 가장 오래된 1개는 보내지 않고 지운다(`dropped`에 포함). `agent.log`에 버린 건수가 있다.
+    - 501개를 넣고 flush → 가장 오래된 1개는 보내지 않고 지운다(`dropped`에 포함). `agent.log`에 버린 건수가 있다. 버린 파일에는 git이 불리지 않는다.
     - 보낼 곳(`target.deviceId` 또는 `target.server`)이 지금 config와 다른 파일은 보내지 않고 `queue-orphaned/`로 옮긴다(`orphaned:1`).
     - `전송 중에 들어온 Stop도 다음 hook 없이 보낸다`(Review Focus 1): 가짜 fetch가 첫 요청을 받을 때 `enqueue`로 새 파일을 만든다. flush가 끝나면 요청은 2건이고 폴더가 빈다.
-    - 오류로 멈춘 뒤에는 다시 돌지 않는다: 계속 503이면 요청은 1건뿐이다.
+    - 오류로 멈춘 뒤에는 다시 돌지 않는다: 계속 503이면 요청은 1건뿐이고 `spawnFollowUp`도 불리지 않는다.
+    - **10바퀴 뒤 남은 파일:** 가짜 fetch가 매 요청마다 새 파일을 하나 넣으면, flush는 10바퀴 뒤 끝나고 `spawnFollowUp`이 정확히 한 번 불리며 잠금 파일은 없다.
+    - **잠금을 푸는 사이 들어온 파일:** 잠금을 푼 직후(가짜 `releaseLock` 훅)에 파일을 넣으면 `spawnFollowUp`이 한 번 불린다.
   - **잠금**(Review Focus 2):
     - 다른 소유자의 잠금이 10초 전에 갱신됐으면 `stoppedBy:'locked'`, 요청 0건.
+    - 0바이트 잠금, 잘린 JSON 잠금: 수정 시각이 10초 전이면 건드리지 않고 `locked`, 61초 전이면 회수해서 보낸다.
+    - 동시 회수: 61초 지난 죽은 잠금에 `acquireLock` 두 번을 차례로 부르되 첫 번째가 이름 바꾸기를 마친 직후 두 번째를 끼워 넣으면(가짜 훅), 소유자는 하나뿐이고 남은 잠금은 그 소유자의 것이다.
+    - 잠금을 잃으면 멈춤: 전송 도중 잠금 내용을 다른 소유자로 바꾸면 flush는 다음 파일을 보내지 않고 멈추며, 남의 잠금을 지우지 않는다.
     - 90초 걸리는 전송(가짜 `now`를 파일마다 30초씩 올림) 중에도 잠금 갱신 시각이 매 파일 바뀌어, 그 사이 다른 `acquireLock`은 `null`이다.
     - 갱신이 61초 넘게 없고 `pidAlive`가 `false`면 회수해서 보낸다. `pidAlive`가 `true`면 회수하지 않는다.
     - `releaseLock(dir, '남의 ID')`는 잠금을 지우지 않는다. 정상 종료 뒤에는 잠금 파일이 없다.
   - **`status`:** 대기열 3개, 보관 1개면 `{queued:3, orphaned:1}`.
 - [ ] **Step 2: 실행해 실패를 확인한다.** `cd server && npx vitest run test/agent/flush.test.ts`. 기대: FAIL.
 - [ ] **Step 3: 구현한다.**
-  - 잠금은 `fs.openSync(path, 'wx')`, 내용 `{pid, owner, at}`. 갱신은 같은 파일을 소유자 확인 후 다시 쓴다.
-  - 한 바퀴 = 목록 읽기(정렬) → git 채우기 → 보내기. 바퀴가 끝나면 다시 읽어 새 파일이 있으면 이어 간다. 잠금을 푼 뒤 한 번 더 읽어 남은 파일이 있으면 잠금을 다시 시도한다. 최대 10바퀴. 오류로 멈추면 끝.
+  - 잠금은 임시 파일에 `{pid, owner, createdAt}`을 다 쓴 뒤 `fs.linkSync`로 건다. 갱신은 `fs.utimesSync`(수정 시각만). 회수는 `renameSync` → 다시 읽어 확인 → 지우기(아니면 되돌리기). 보내기 전마다 `owner` 확인.
+  - 한 바퀴 = 목록 읽기(정렬) → 500개 한도 적용 → 20개씩 git 채우기·보내기. 바퀴가 끝나면 다시 읽어 새 파일이 있으면 이어 간다. 최대 10바퀴. 오류로 멈추면 끝. 끝낼 때 잠금을 풀고 다시 읽어, 오류 없이 끝났는데 파일이 남으면 `spawnFollowUp()`. 실제 진입점의 `spawnFollowUp`은 Task 2의 `spawnFlush`와 같다.
   - git을 채운 항목은 그 파일만 임시 이름에 쓰고 이름을 바꿔 교체한다. 성공한 파일은 `unlink`로 지운다.
   - `state/`의 하루 지난 표시 파일을 지운다.
   - fetch에는 `AbortSignal.timeout(10000)`과 `redirect: 'error'`를 쓴다.
@@ -232,7 +243,7 @@
   planUninstall(appDir: string): ToolPlan[]                               // install-state.json의 경로 사용
   applyUninstall(plans: ToolPlan[]): void
   verifyUninstall(appDir: string): { tool: string; sameAsBackup: boolean; remaining: number }[]
-  // 명령 줄: --install-hooks [--dry-run], --uninstall-hooks [--dry-run], --verify-uninstall. 출력은 한국어, 설정 내용 대신 추가·삭제할 명령만
+  // 명령 줄: --install-hooks [--dry-run] [--only <slug,...>], --uninstall-hooks [--dry-run], --verify-uninstall. 출력은 한국어, 설정 내용 대신 추가·삭제할 명령만
   ```
 
 - [ ] **Step 1: 실패하는 테스트를 쓴다** `hooks-config.test.ts`. 임시 홈 폴더를 쓴다.
@@ -274,14 +285,15 @@
 
 **Files:**
 - Create: `server/src/agent/routes.ts`, `server/src/db/migrations/005_event_device.sql`, `server/src/events/rateLimit.ts`
-- Modify: `server/src/app.ts`, `server/src/auth/routes.ts`(`PUBLIC_PATHS`), `server/src/events/ingest.ts`, `server/src/events/routes.ts`, `server/src/devices/routes.ts`, `server/src/devices/repo.ts`
-- Test: `server/test/agent-routes.test.ts`, `server/test/ingest.test.ts`
+- Modify: `server/src/app.ts`, `server/src/auth/routes.ts`(`PUBLIC_PATHS`), `server/src/events/ingest.ts`, `server/src/events/routes.ts`, `server/src/devices/routes.ts`, `server/src/devices/repo.ts`, `server/src/tasks/repo.ts`(`TASK_SELECT`의 기기 이름)
+- Test: `server/test/agent-routes.test.ts`, `server/test/ingest.test.ts`, `server/test/db.test.ts`, `server/test/backup.test.ts`
 
 **Interfaces:**
 - Consumes: `deviceByToken(db, token)`(기존)
 - Produces:
   - 마이그레이션: `alter table agent_events add column device_id integer references devices(id) on delete set null;` + `create index agent_events_device on agent_events(device_id, received_at);`
   - `ingestEvent`가 `agent_events.device_id`에 보낸 기기를 적는다. 늦게 도착하지 않은 이벤트면 `agent_sessions.device_id`도 그 기기로 갱신한다.
+  - `TASK_SELECT`의 `device_name`: `left join devices d on d.id = coalesce((select e.device_id from agent_events e where e.task_id = t.id and e.device_id is not null order by e.id desc limit 1), s.device_id)`. 업무마다 마지막으로 이벤트를 보낸 기기, 없으면 세션의 기기.
   - `GET /api/agent/ping`(Bearer 기기 토큰) → `200 { device: { id: number; name: string } }`, 토큰이 없거나 폐기됐으면 `401`, 이벤트와 같은 기기별 분당 120건 제한(넘으면 `429`). `touchDevice`를 부르지 않는다.
   - `recentDeviceEvents(db, deviceId: number, limit: number): { tool: string; toolName: string; event: string; kind: string; at: string; receivedAt: string }[]`. `where e.device_id = ?`, `order by e.received_at desc, e.id desc`.
   - `GET /api/devices/:id/events?limit=5`(로그인 필요) → 위 배열. `limit`은 1~20, 기본 5. 기기가 없으면 404.
@@ -293,7 +305,11 @@
   - **ping:** 올바른 토큰은 200 `{device:{id, name:'집 PC'}}`, 토큰이 없으면 401, 폐기된 토큰은 401, 121번째 요청은 429. 이벤트 120건 뒤의 ping은 429다. ping 뒤에 기기의 `last_seen_at`은 그대로다.
   - **인증:** 로그인 쿠키 없이 기기 토큰만 있는 ping은 200. 로그인 쿠키만 있고 기기 토큰이 없는 ping은 401. `/api/devices/1/events`는 쿠키 없이 401. `/api/agent/other`는 쿠키 없이 401(공개 경로가 ping 하나뿐).
   - **정적 파일:** `webDir/agent/aidash-report.cjs`를 만들어 두면 `/agent/aidash-report.cjs`가 200이고 `cache-control`이 `public, max-age=0`이다.
-  - 기존 `ingest.test.ts`, `db.test.ts`는 그대로 통과한다.
+  - **업무별 기기 표시:** 기기 A로 업무 1을 끝내고(`UserPromptSubmit` → `Stop` → 화면에서 완료), 같은 세션 ID로 기기 B가 업무 2를 시작하면 업무 1의 `device_name`은 A, 업무 2는 B다. 오피스 자리의 기기는 B다.
+  - **마이그레이션:** `db.test.ts`의 마이그레이션 개수 기대값을 `migrations` 폴더의 `.sql` 파일 수로 바꾼다(지금 5). 001~004만 적용한 DB에 이벤트를 넣고 `migrate`하면 005가 적용되고 기존 이벤트의 `device_id`는 `null`, `foreign_key_check`는 비어 있다. 다시 `migrate`해도 개수가 같다.
+  - **백업:** 005 이전 형식(이벤트에 `device_id` 없음)의 JSON 백업을 새 DB에 복원하면 성공하고 이벤트의 `device_id`는 `null`이다.
+  - **같은 시각:** 같은 세션에 `at`이 같은 `UserPromptSubmit`과 `Stop`을 그 순서로 받으면 업무는 `waiting`이다(같은 시각은 늦은 이벤트로 보지 않음).
+  - 나머지 기존 테스트는 그대로 통과한다.
 - [ ] **Step 2: 실행해 실패를 확인한다.** `cd server && npx vitest run test/agent-routes.test.ts test/ingest.test.ts`. 기대: FAIL.
 - [ ] **Step 3: 구현한다.**
   - 기기별 분당 제한 Map은 `server/src/events/rateLimit.ts`의 `deviceLimiter(perMinute)`로 꺼낸다. 이벤트 라우트와 ping 라우트가 같은 인스턴스를 쓴다(`app.ts`에서 만들어 넘김).
@@ -304,7 +320,8 @@
 ### Task 6: PowerShell 설치·제거 스크립트와 Windows CI
 
 **Files:**
-- Create: `web/public/agent/install.ps1`, `web/public/agent/uninstall.ps1`, `docs/agent-checksums.md`, `.github/workflows/agent-windows.yml`
+- Create: `web/public/agent/install.ps1`, `web/public/agent/uninstall.ps1`, `docs/agent-checksums.md`, `.github/workflows/agent-windows.yml`, `.gitattributes`(`web/public/agent/* -text`)
+- Modify: `.github/workflows/image.yml`(스모크: 컨테이너가 내주는 `/agent/*` 세 파일의 sha256이 `docs/agent-checksums.md`와 같은지)
 - Test: `server/test/agent/scripts.test.ts`
 
 **Interfaces:**
@@ -321,7 +338,7 @@
     - `/api/agent/ping`, `-MaximumRedirection 0`
     - `https://` 검사와 `localhost` 예외
     - `Get-FileHash`
-    - `WindowsIdentity]::GetCurrent().User`, `icacls`, `Get-Acl`
+    - `WindowsIdentity]::GetCurrent().User`, `icacls`, `Get-Acl`, `Translate([Security.Principal.SecurityIdentifier])`, `S-1-5-18`, `S-1-5-32-544`
     - `UTF8Encoding($false)`
     - `--install-hooks --dry-run`
     - `/hooks`(Codex 신뢰 안내), `--flush`(수동 전송 안내)
@@ -332,10 +349,10 @@
   - `$ErrorActionPreference='Stop'`, 외부 명령마다 `$LASTEXITCODE` 확인.
   - 서버 주소 기본값은 `https://ai.biny.cloud`(Enter로 그대로).
   - 숨김 입력은 `[Runtime.InteropServices.Marshal]::PtrToStringBSTR`로 평문으로 바꾼 뒤 BSTR을 지운다(`ZeroFreeBSTR`).
-  - 권한: `icacls $dir /inheritance:r /grant:r "*${sid}:(OI)(CI)F"` 후 `Get-Acl`로 현재 사용자 SID·SYSTEM·Administrators 외 항목이 없는지 확인. 아니면 토큰을 쓰지 않고 끝낸다.
+  - 권한: `icacls $dir /inheritance:r /grant:r "*${sid}:(OI)(CI)F"` 후 `Get-Acl`의 각 규칙을 `IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value`로 바꿔 현재 사용자 SID, `S-1-5-18`, `S-1-5-32-544` 외 항목이 없는지 확인. 아니면 토큰을 쓰지 않고 끝낸다.
   - `config.json`은 `[IO.File]::WriteAllText($p, $json, [Text.UTF8Encoding]::new($false))`.
   - 이전 `config.json`의 `deviceId`와 새 ping의 기기 ID가 다르면 남은 대기열을 `queue-orphaned`로 옮긴다고 알린다.
-  - dry-run 출력을 보여 준 뒤 `적용할까요? (y/N)`를 묻는다.
+  - dry-run 출력을 보여 준 뒤 도구마다 `<도구 이름>에 적용할까요? (y/N)`를 묻고, `y`인 도구만 `--install-hooks --only <slug,...>`로 적용한다(Task 4 명령 줄에 `--only` 추가).
   - 제거 스크립트는 `aidash-report.cjs`가 있을 때만 hook 제거와 `--verify-uninstall`을 돌리고, `config.json`, `queue`, `queue-orphaned`, `state`, `aidash-report.cjs`, `install-state.json`, `pending-install.json`을 지운다. `backup` 폴더 위치는 출력한다. 마지막에 "설정 화면에서 이 기기 토큰을 폐기하세요"를 안내한다.
 - [ ] **Step 4: Windows CI를 만든다.** `agent-windows.yml`: `windows-latest`, Node 22, `npm ci`, `cd server && npx vitest run test/agent`, 그리고 Windows PowerShell 5.1 구문 검사(`powershell -NoProfile -Command "[System.Management.Automation.Language.Parser]::ParseFile(...)"`로 두 스크립트의 오류가 0개). 실행 조건은 `web/public/agent/**`, `server/test/agent/**`, 이 파일이 바뀐 push와 pull request.
 - [ ] **Step 5: 테스트를 실행한다.** 기대: PASS. push 뒤 `gh api`로 `agent-windows` 실행 결과가 success인지 확인한다. 실패하면 고친다.
@@ -352,7 +369,7 @@
 - Produces: 화면 문구(정확히):
   - 설치 제목 `이 PC의 PowerShell에 붙여 넣으세요`
   - 명령 `irm <origin>/agent/install.ps1 | iex`(`location.origin`)
-  - 확인 후 설치 안내 `먼저 확인하고 설치하려면` + 명령 `irm <origin>/agent/install.ps1 -OutFile $env:TEMP\biny-install.ps1; Get-FileHash $env:TEMP\biny-install.ps1` + `해시가 GitHub 저장소의 docs/agent-checksums.md와 같으면 실행하세요`
+  - 확인 후 설치 안내 `먼저 확인하고 설치하려면 (회사 PC 권장)` + 명령 `irm <origin>/agent/install.ps1 -OutFile $env:TEMP\biny-install.ps1; Get-FileHash $env:TEMP\biny-install.ps1` + `해시가 GitHub 저장소의 docs/agent-checksums.md와 같으면 실행하세요`(링크는 `https://github.com/huynsolm/dashboard/blob/main/docs/agent-checksums.md`, 그 아래 `해시가 다르면 설치하지 말고 잠시 뒤 다시 확인하세요`). 제거도 같은 형식의 확인 명령을 함께 보인다
   - 토큰 안내 `설치 중에 이 토큰을 붙여 넣으세요. 이 화면을 닫으면 다시 볼 수 없습니다.`
   - 기기 줄 버튼 `최근 이벤트`, 빈 목록 `아직 받은 이벤트가 없습니다`, 제거 안내 `제거: irm <origin>/agent/uninstall.ps1 | iex`
 
