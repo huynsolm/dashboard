@@ -7,7 +7,7 @@ import { createSession, deleteOtherSessions, deleteSession, getSession, SESSION_
 import { isLoginBlocked, recordLoginFailure } from './rateLimit.js';
 
 export const COOKIE = 'biny_sid';
-const PUBLIC_PATHS = new Set(['/api/health', '/api/login', '/api/events']);
+const PUBLIC_PATHS = new Set(['/api/health', '/api/login', '/api/events', '/api/agent/ping']);
 
 const LoginBody = z.object({ password: z.string().min(1).max(200), code: z.string().min(1).max(20) });
 const PasswordBody = z.object({ current: z.string().min(1).max(200), next: z.string().max(200) });

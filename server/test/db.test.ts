@@ -1,4 +1,5 @@
 import { test, expect } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db/db.js';
 import { migrate } from '../src/db/migrate.js';
@@ -19,7 +20,8 @@ test('migrate is idempotent', () => {
   const once = db.prepare('select count(*) c from schema_migrations').get() as { c: number };
   migrate(db);
   expect(db.prepare('select count(*) c from schema_migrations').get()).toEqual(once);
-  expect(once.c).toBe(4); // 001~004
+  expect(once.c).toBe(readdirSync(join(__dirname, '../src/db/migrations')).filter((f) => f.endsWith('.sql')).length);
+  expect(once.c).toBe(5);
 });
 
 test('migrate creates the session/task/event split with unique event uid', () => {
@@ -46,4 +48,21 @@ test('LinkInputSchema rejects unknown type and non-http url', () => {
   expect(LinkInputSchema.safeParse({ type: 'video', label: 'x', url: 'https://a.b' }).success).toBe(false);
   expect(LinkInputSchema.safeParse({ type: 'doc', label: 'x', url: 'javascript:alert(1)' }).success).toBe(false);
   expect(LinkInputSchema.safeParse({ type: 'doc', label: '', url: 'https://a.b' }).success).toBe(false);
+});
+
+test('005 adds the event device to an existing 004 database', () => {
+  const db = openDb(':memory:');
+  const dir = join(__dirname, '../src/db/migrations');
+  db.exec('create table schema_migrations(version integer primary key, applied_at text not null)');
+  for (const f of ['001_init.sql', '002_link_opens_cleanup.sql', '003_link_url_change.sql', '004_totp_last_step.sql']) {
+    db.exec(readFileSync(join(dir, f), 'utf8'));
+    db.prepare("insert into schema_migrations(version, applied_at) values(?, 'x')").run(parseInt(f, 10));
+  }
+  db.prepare("insert into agent_events(event_uid, event, kind, at, received_at) values('e1', 'Stop', 'waiting', 'x', 'x')").run();
+  migrate(db);
+  expect(db.prepare('select device_id from agent_events').get()).toEqual({ device_id: null });
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+  const n = (db.prepare('select count(*) c from schema_migrations').get() as { c: number }).c;
+  migrate(db);
+  expect((db.prepare('select count(*) c from schema_migrations').get() as { c: number }).c).toBe(n);
 });

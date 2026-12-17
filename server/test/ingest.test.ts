@@ -312,3 +312,11 @@ test('같은 저장소에서는 브랜치 정보가 없어도 이전 브랜치�
   expect(tasks()).toHaveLength(1);
   expect(tasks()[0]).toMatchObject({ branch: 'feat/a', status: 'running' });
 });
+
+test('same timestamp is not treated as late', async () => {
+  const { ev, tasks } = setup();
+  const at = T0.toISOString();
+  await ev('UserPromptSubmit', { at });
+  await ev('Stop', { at });
+  expect(tasks()[0].status).toBe('waiting');
+});

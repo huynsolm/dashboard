@@ -8,7 +8,9 @@ import { registerErrorHandler } from './http.js';
 import { registerProjectRoutes } from './projects/routes.js';
 import { registerToolRoutes } from './tools/routes.js';
 import { registerDeviceRoutes } from './devices/routes.js';
-import { registerEventRoutes } from './events/routes.js';
+import { registerEventRoutes, PER_MINUTE } from './events/routes.js';
+import { deviceLimiter } from './events/rateLimit.js';
+import { registerAgentRoutes } from './agent/routes.js';
 import { registerTaskRoutes } from './tasks/routes.js';
 import { registerOfficeRoutes } from './office/routes.js';
 import { createBus, type Bus } from './live/bus.js';
@@ -34,7 +36,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     registerProjectRoutes(app, deps.db, now);
     registerToolRoutes(app, deps.db);
     registerDeviceRoutes(app, deps.db, now);
-    registerEventRoutes(app, deps.db, now);
+    const limiter = deviceLimiter(PER_MINUTE); // 이벤트와 ping이 같은 기기별 한도를 쓴다
+    registerEventRoutes(app, deps.db, now, {}, limiter);
+    registerAgentRoutes(app, deps.db, now, limiter);
     registerTaskRoutes(app, deps.db, now);
     registerOfficeRoutes(app, deps.db, now);
     registerBackupRoutes(app, deps.db, deps.config.backupDir, now);

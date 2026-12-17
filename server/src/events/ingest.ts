@@ -60,7 +60,8 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
       // 다른 저장소로 옮기면 이전 저장소의 브랜치는 버린다(새 브랜치를 모르면 null)
       const repoChanged = !!remote && !!session.remote && remote !== session.remote;
       const nextBranch = branch ?? (repoChanged ? null : session.branch);
-      db.prepare('update agent_sessions set remote = coalesce(?, remote), branch = ?, last_event_at = ? where id = ?').run(remote, nextBranch, at, session.id);
+      // 세션의 기기는 가장 최근에 이벤트를 보낸 기기(같은 세션을 다른 PC에서 이어 씀)
+      db.prepare('update agent_sessions set remote = coalesce(?, remote), branch = ?, last_event_at = ?, device_id = ? where id = ?').run(remote, nextBranch, at, device.id, session.id);
       session = { ...session, remote: remote ?? session.remote, branch: nextBranch, last_event_at: at };
     }
 
@@ -168,7 +169,7 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
     }
 
     // 7. 이벤트 기록, 기기 갱신
-    db.prepare('insert into agent_events(event_uid, session_id, task_id, event, kind, at, received_at) values(?, ?, ?, ?, ?, ?, ?)').run(
+    db.prepare('insert into agent_events(event_uid, session_id, task_id, event, kind, at, received_at, device_id) values(?, ?, ?, ?, ?, ?, ?, ?)').run(
       input.eventId,
       session.id,
       taskId,
@@ -176,6 +177,7 @@ export function ingestEvent(db: Database, device: Device, input: EventInput, now
       kind,
       at,
       nowIso,
+      device.id,
     );
     touchDevice(db, device.id, now);
     return { duplicate: false, sessionId: session.id, taskId };

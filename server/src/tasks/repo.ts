@@ -54,7 +54,10 @@ export const TASK_SELECT = `
   from tasks t
   join tools tl on tl.slug = t.tool
   left join agent_sessions s on s.id = t.session_id
-  left join devices d on d.id = s.device_id`;
+  -- 업무마다 마지막으로 이벤트를 보낸 기기, 없으면(이전 데이터) 세션의 기기
+  left join devices d on d.id = coalesce(
+    (select e.device_id from agent_events e where e.task_id = t.id and e.device_id is not null order by e.id desc limit 1),
+    s.device_id)`;
 
 const PRIMARY_ORDER: LinkType[] = ['pr', 'dev', 'prod', 'file', 'session', 'doc', 'design', 'repo', 'server', 'other'];
 

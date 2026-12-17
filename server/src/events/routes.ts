@@ -4,11 +4,11 @@ import { HttpError, parse } from '../http.js';
 import { deviceByToken } from '../devices/repo.js';
 import { EventSchema } from './schema.js';
 import { ingestEvent, type IngestHooks } from './ingest.js';
+import { deviceLimiter, type DeviceLimiter } from './rateLimit.js';
 
-const PER_MINUTE = 120;
+export const PER_MINUTE = 120;
 
-export function registerEventRoutes(app: FastifyInstance, db: Database, now: () => Date, hooks: IngestHooks = {}): void {
-  const recent = new Map<number, number[]>(); // 기기별 최근 1분 요청 시각
+export function registerEventRoutes(app: FastifyInstance, db: Database, now: () => Date, hooks: IngestHooks = {}, limiter: DeviceLimiter = deviceLimiter(PER_MINUTE)): void {
 
   app.post('/api/events', { bodyLimit: 32 * 1024 }, async (req, reply) => {
     const auth = req.headers.authorization ?? '';
@@ -16,14 +16,7 @@ export function registerEventRoutes(app: FastifyInstance, db: Database, now: () 
     const device = m ? deviceByToken(db, m[1]) : null;
     if (!device) throw new HttpError(401, '기기 토큰이 올바르지 않습니다');
 
-    const t = now().getTime();
-    const list = (recent.get(device.id) ?? []).filter((x) => x > t - 60_000);
-    if (list.length >= PER_MINUTE) {
-      recent.set(device.id, list);
-      throw new HttpError(429, '요청이 너무 많습니다');
-    }
-    list.push(t);
-    recent.set(device.id, list);
+    if (!limiter.allow(device.id, now().getTime())) throw new HttpError(429, '요청이 너무 많습니다');
 
     const input = parse(EventSchema, req.body);
     const tool = db.prepare('select auto_collect from tools where slug = ?').get(input.tool) as { auto_collect: number } | undefined;

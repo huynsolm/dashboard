@@ -38,3 +38,20 @@ export function getDevice(db: Database, id: number): DeviceInfo | null {
   const r = db.prepare('select id, name, allow_prompt_title, last_seen_at, revoked_at from devices where id = ?').get(id) as Row | undefined;
   return r ? toInfo(r) : null;
 }
+
+export type DeviceEvent = { tool: string; toolName: string; event: string; kind: string; at: string; receivedAt: string };
+
+// 그 기기가 실제로 보낸 이벤트만(사용자 동작 이벤트는 기기가 없다), 받은 순서 최신부터
+export function recentDeviceEvents(db: Database, deviceId: number, limit: number): DeviceEvent[] {
+  return db
+    .prepare(
+      `select s.tool, tl.name toolName, e.event, e.kind, e.at, e.received_at receivedAt
+       from agent_events e
+       join agent_sessions s on s.id = e.session_id
+       join tools tl on tl.slug = s.tool
+       where e.device_id = ?
+       order by e.received_at desc, e.id desc
+       limit ?`,
+    )
+    .all(deviceId, limit) as DeviceEvent[];
+}

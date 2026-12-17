@@ -349,3 +349,13 @@ test('불러오기: 직접 호출로 NaN·Infinity를 넘겨도 400', async () =
     expect(err?.status ?? err?.statusCode, String(bad)).toBe(400);
   }
 });
+
+test('a backup made before 005 restores with no event device', async () => {
+  const { db: src } = filledDb();
+  const file = JSON.parse(JSON.stringify(exportJson(src, NOW)));
+  for (const e of file.data.agent_events) delete e.device_id;
+  const db = memDb();
+  await importJson(db, file, tmpDir(), NOW);
+  expect(count(db, 'agent_events')).toBe(3);
+  expect(db.prepare('select count(*) c from agent_events where device_id is not null').get()).toEqual({ c: 0 });
+});
