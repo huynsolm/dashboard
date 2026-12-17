@@ -111,3 +111,18 @@ Each finding was checked against the code; every fix below has a test that faile
 - Ruling: the import gate is released by the handler's `finally` once the handler has started; an abort before that still releases at once — an abort during `sqliteBackup` let the next request parse its body before the inner 409 — none
 - Ruling: the image build makes `/app` world-readable and not group/other-writable — a checkout with umask 077 produced 0600 migrations that UID 10001 could not read — none
 - `scripts/import-memory-check.sh`: refuses to measure unless Docker Memory/MemorySwap and the in-container cgroup limit are 256MiB; compares VmHWM in KiB; unique container name and free port
+
+## Stage 1.5 office (스펙과 달라진 점)
+
+- 끝난 세션의 자리: 최신 비보관 업무가 running·waiting·approval·error일 때만 남는다(오류도 자리를 지킨다). 5000개 세션에서 SQL 한 번으로 거른다.
+- 수동 도구 자리: 그 도구의 최근 24시간 비보관 업무 중 가장 최근 것 하나. 자리 수와 상단 요약은 수동 자리를 휴식으로 센다(summary = counts). 승인이 필요한 수동 업무는 "나를 기다리는 업무"에는 나온다.
+- 상세 패널은 업무 번호·도구·시작 시각이 모두 맞아야 같은 업무로 본다. 지워진 번호가 다른 업무에 다시 쓰이면 "이 업무는 더 이상 없습니다"를 보여 준다. 같은 도구·같은 밀리초 시작만 남는 예외이며 업무 UUID는 2단계에서 다룬다.
+- 오피스 갱신: SSE `board` 이벤트 + 연결이 끊기면 30초 폴링 + 탭이 보일 때 60초마다 다시 확인. 숨은 탭에서는 받지 않고 다시 보이면 즉시 받는다.
+- 미리보기는 `?demo=1` 주소로 켜고 끄며, 끄고 켤 때 선택·필터를 비운다. 서버를 부르지 않는다.
+- 다른 층의 충돌 상대는 정확히 짝짓지 않고 ⇄ 배지를 단다(같은 층에 충돌 자리가 2개 이상이면 연결선).
+- 스프라이트는 16×16 격자를 정수 배(캐릭터 80px, 모니터 32px, 창문 64px, 소품 48px)로 표시한다.
+- 글꼴: Pretendard 동적 서브셋 + Silkscreen(제목만). 픽셀 글꼴의 숫자 4·2가 한글처럼 읽혀 숫자는 Pretendard를 쓴다. 합계 2.90MiB(OFL, 저장소 안 정적 파일).
+- 모바일 세션 목록은 "세션 목록" 버튼으로 여는 아래 창. "나를 기다리는 업무"는 아래에 고정되고 접을 수 있다.
+- 프로젝트 삭제 후에는 `/board`로 돌아간다.
+- `deploy/README.md` 변경 없음(같은 업데이트 절차).
+- 2단계로 미룸: 업무 UUID, 링크·태그 일괄 조회, 첫 로드 중복 요청.
