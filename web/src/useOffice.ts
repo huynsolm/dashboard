@@ -19,8 +19,9 @@ export function useOffice(opts: { demo: boolean }): { office: Office | null; err
   const demoRef = useRef(demo);
   demoRef.current = demo;
 
+  // 숨은 탭에서는 받지 않는다(실시간 이벤트·재연결 폴링 포함). 다시 보이면 바로 받는다.
   const load = useCallback(async () => {
-    if (demoRef.current) return;
+    if (demoRef.current || document.hidden) return;
     const mine = ++seq.current;
     try {
       const o = await get<Office>('/api/office');

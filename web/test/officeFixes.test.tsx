@@ -188,3 +188,68 @@ test('쉬는 자리에는 마지막 활동 시각을 보여 준다', async () =>
   render(<Office night={false} />);
   expect(await screen.findByText('쉬는 중 · 마지막 활동 3시간 전')).toBeTruthy();
 });
+
+function reuseScenario(newTool: 'same' | 'other') {
+  const t = otask({ id: 3, title: 'manual', tool: 'gemini', toolName: 'Gemini', startedAt: '2026-12-16T00:00:00.000Z' });
+  const gem = (task: ReturnType<typeof otask> | null) =>
+    otool({ slug: 'gemini', name: 'Gemini', kind: 'chat', autoCollect: false, connection: 'manual', seats: [seat({ sessionId: null, task })] });
+  const gpt = (task: ReturnType<typeof otask> | null) =>
+    otool({ slug: 'chatgpt', name: 'ChatGPT', kind: 'chat', autoCollect: false, connection: 'manual', seats: [seat({ sessionId: null, task })] });
+  let data = office({ tools: [gem(t), gpt(null)] });
+  let tasksGone = false;
+  auto = (url) => {
+    if (url === '/api/office') return data;
+    if (tasksGone) throw new ApiError(404, 'not found');
+    return { ...t, status: 'running', notes: '', completedBy: null, remote: null, events: [], session: null };
+  };
+  return {
+    remove() {
+      tasksGone = true;
+      data = office({ tools: [gem(null), gpt(null)] });
+    },
+    recreate() {
+      const fresh = otask({ id: 3, title: `new-${newTool}`, startedAt: '2026-12-16T02:00:00.000Z' });
+      data =
+        newTool === 'same'
+          ? office({ tools: [gem({ ...fresh, tool: 'gemini', toolName: 'Gemini' }), gpt(null)] })
+          : office({ tools: [gem(null), gpt({ ...fresh, tool: 'chatgpt', toolName: 'ChatGPT' })] });
+      tasksGone = false;
+    },
+  };
+}
+
+test.each(['same', 'other'] as const)('404 뒤 %s 도구가 같은 업무 번호를 받아도 패널은 그대로', async (which) => {
+  const s = reuseScenario(which);
+  render(<Office night={false} />);
+  fireEvent.click(await screen.findByRole('button', { name: /^Gemini, 수동 기록, manual/ }));
+  await screen.findByRole('dialog', { name: 'manual' });
+  s.remove();
+  await act(async () => FakeES.all[0].emit('board'));
+  await act(async () => FakeES.all[0].emit('board'));
+  expect(await screen.findByText('이 업무는 더 이상 없습니다')).toBeTruthy();
+  const { get } = await import('../src/api');
+  const asked = () => (get as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => c[0] === '/api/tasks/3').length;
+  const before = asked();
+  s.recreate();
+  await act(async () => FakeES.all[0].emit('board'));
+  await act(async () => FakeES.all[0].emit('board'));
+  expect(screen.getByRole('dialog', { name: 'manual' })).toBeTruthy();
+  expect(screen.getByText('이 업무는 더 이상 없습니다')).toBeTruthy();
+  expect(asked()).toBe(before);
+});
+
+test('숨은 탭에서는 실시간 이벤트가 와도 받지 않고, 돌아오면 바로 받는다', async () => {
+  auto = () => real('x');
+  renderHook(() => useOffice({ demo: false }));
+  const { get } = await import('../src/api');
+  const calls = () => (get as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => c[0] === '/api/office').length;
+  await act(async () => {});
+  const base = calls();
+  Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  await act(async () => FakeES.all[0].emit('board'));
+  expect(calls()).toBe(base);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  expect(calls()).toBe(base + 1);
+});

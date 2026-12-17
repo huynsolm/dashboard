@@ -194,3 +194,14 @@ test('끝나고 완료된 과거 세션이 많아도 빠르다', () => {
   expect(tool(o, 'codex').seats).toHaveLength(1);
   expect(ms).toBeLessThan(40);
 });
+
+test('자동 수집 도구에 직접 등록한 업무는 AI 활동 요약에 들어가지 않는다', () => {
+  const db = memDb();
+  mkTask(db, { tool: 'codex', session: null, status: 'running', lastEventAt: ago(5) });
+  mkTask(db, { tool: 'claude-code', session: null, status: 'running', lastEventAt: ago(5 * 60) });
+  const o = getOffice(db, NOW);
+  expect(o.counts.running).toBe(0);
+  expect(o.summary.running).toBe(0);
+  expect(o.summary.attention).toBe(0);
+  expect(o.summary.attention).toBe(o.counts.attention);
+});

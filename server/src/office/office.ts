@@ -122,8 +122,6 @@ export function getOffice(db: Database, now: Date): Office {
     }
 
   const open = (db.prepare(`${TASK_SELECT} where t.archived = 0 and t.status in ('running', 'waiting', 'approval', 'error')`).all() as TaskRow[]).map(view);
-  const autoSlugs = new Set(tools.filter((t) => t.autoCollect).map((t) => t.slug));
-  const autoOpen = open.filter((t) => autoSlugs.has(t.tool));
   const waitingForMe = open
     .filter((t) => t.conflict || waitKey(t) < 3)
     .sort((a, b) => waitKey(a) - waitKey(b) || b.lastEventAt.localeCompare(a.lastEventAt));
@@ -138,9 +136,9 @@ export function getOffice(db: Database, now: Date): Office {
     counts,
     summary: {
       doneToday,
-      // 위쪽 개수와 같은 기준: 수동 도구 업무는 AI 활동으로 세지 않는다
-      running: autoOpen.filter((t) => t.displayStatus === 'running').length,
-      attention: autoOpen.filter((t) => ATTENTION.has(t.displayStatus)).length,
+      // 위쪽 개수와 같은 값(자리 기준). 세션 없이 직접 등록한 업무는 AI 활동으로 세지 않는다
+      running: counts.running,
+      attention: counts.attention,
       todayTodos: todayTodos(db, now).length,
     },
     tools,

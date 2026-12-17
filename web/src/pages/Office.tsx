@@ -83,7 +83,9 @@ export function Office({ night }: { night: boolean }) {
     setPicked(found ?? { seat: { sessionId: t.sessionId, seatNo: 1, task: t, justDone: false }, tool });
   };
   const close = useCallback(() => setPicked(null), []);
-  const current = picked && office?.tools.flatMap((tool) => tool.seats.filter((s) => s.task?.id === picked.seat.task?.id).map((seat) => ({ seat, tool })))[0];
+  // 같은 업무인지는 번호·도구·시작 시각을 모두 맞춰 본다(지운 번호가 다시 쓰여도 다른 업무로 바뀌지 않게)
+  const same = (a: OfficeTask | null, b: OfficeTask | null) => !!a && !!b && a.id === b.id && a.tool === b.tool && a.startedAt === b.startedAt;
+  const current = picked && office?.tools.flatMap((tool) => tool.seats.filter((s) => same(s.task, picked.seat.task)).map((seat) => ({ seat, tool })))[0];
   const shown = current ?? picked;
 
   const cls = ['office', reduce ? 'motion-off' : '', hidden ? 'paused' : '', night ? 'night' : 'day', demo ? 'is-demo' : ''].filter(Boolean).join(' ');
@@ -125,7 +127,7 @@ export function Office({ night }: { night: boolean }) {
           <WaitingBar tasks={office.waitingForMe} now={now} demo={demo} onDetail={detail} />
         </>
       )}
-      {shown && <DetailPanel key={`${demo ? 'demo' : 'real'}-${shown.tool.slug}-${shown.seat.task?.id ?? 'none'}`} taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
+      {shown && <DetailPanel key={`${demo ? 'demo' : 'real'}-${picked!.tool.slug}-${picked!.seat.task?.id ?? 'none'}-${picked!.seat.task?.startedAt ?? ''}`} taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
     </div>
   );
 }
