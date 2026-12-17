@@ -61,6 +61,7 @@ export function Office({ night }: { night: boolean }) {
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const sessionsBtn = useRef<HTMLButtonElement>(null);
   const sheetClose = useRef<HTMLButtonElement>(null);
+  const fromSheet = useRef(false); // 상세 창을 아래 창에서 열었는지(닫으면 '세션 목록' 버튼으로 돌아감)
   const wasOpen = useRef(false);
   useEffect(() => {
     if (!sessionsOpen) {
@@ -103,6 +104,9 @@ export function Office({ night }: { night: boolean }) {
     setPicked(found ?? { seat: { sessionId: t.sessionId, seatNo: 1, task: t, justDone: false }, tool });
   };
   const close = useCallback(() => setPicked(null), []);
+  useEffect(() => {
+    if (!picked) fromSheet.current = false;
+  }, [picked]);
   // 같은 업무인지는 번호·도구·시작 시각을 모두 맞춰 본다(지운 번호가 다시 쓰여도 다른 업무로 바뀌지 않게)
   const same = (a: OfficeTask | null, b: OfficeTask | null) => !!a && !!b && a.id === b.id && a.tool === b.tool && a.startedAt === b.startedAt;
   const current = picked && office?.tools.flatMap((tool) => tool.seats.filter((s) => same(s.task, picked.seat.task)).map((seat) => ({ seat, tool })))[0];
@@ -210,6 +214,7 @@ export function Office({ night }: { night: boolean }) {
             <SessionList
               office={office}
               onOpen={(s, t) => {
+                fromSheet.current = true;
                 setSessionsOpen(false);
                 open(s, t);
               }}
@@ -217,7 +222,7 @@ export function Office({ night }: { night: boolean }) {
           </div>
         </>
       )}
-      {shown && <DetailPanel key={`${demo ? 'demo' : 'real'}-${picked!.tool.slug}-${picked!.seat.task?.id ?? 'none'}-${picked!.seat.task?.startedAt ?? ''}`} taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} />}
+      {shown && <DetailPanel key={`${demo ? 'demo' : 'real'}-${picked!.tool.slug}-${picked!.seat.task?.id ?? 'none'}-${picked!.seat.task?.startedAt ?? ''}`} taskId={shown.seat.task?.id ?? null} seat={shown.seat} tool={shown.tool} demo={demo} refreshKey={refreshKey} onClose={close} returnTo={fromSheet.current ? sessionsBtn.current : null} />}
     </div>
   );
 }

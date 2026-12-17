@@ -268,3 +268,21 @@ test('ResizeObserver가 없어도 높이를 한 번 재고, 화면 크기가 바
   document.querySelector('header.top')!.remove();
   rect.mockRestore();
 });
+
+test('세션 목록에서 연 상세 창을 닫으면 "세션 목록" 버튼으로, 바깥 클릭으로 닫아도 포커스를 잃지 않는다', async () => {
+  detail = mkDetail();
+  render(<Office night={false} />);
+  await screen.findByRole('heading', { name: '4F 개발팀' });
+  fireEvent.click(screen.getByRole('button', { name: '세션 목록' }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: '세션 목록' })).getAllByRole('button', { name: /^Claude Code/ })[0]);
+  await screen.findByRole('dialog', { name: '로그인 고치기' });
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '세션 목록' }));
+  // 바깥(배경막) 누름은 기본 포커스 이동을 막는다
+  const desk = screen.getAllByRole('button', { name: /로그인 고치기/ })[0];
+  fireEvent.click(desk);
+  await screen.findByRole('dialog', { name: '로그인 고치기' });
+  const notPrevented = fireEvent.mouseDown(document.querySelector('.panel-backdrop')!);
+  expect(notPrevented).toBe(false);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
