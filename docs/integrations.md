@@ -79,3 +79,33 @@
 - Gemini CLI 대응 추가: `SessionStart`→세션 시작, `BeforeAgent`→작업 실행, `AfterAgent`→응답 종료, `SessionEnd`→세션 종료.
 - Codex 재개 명령은 2단계에서 확인될 때까지 만들지 않는다(`resumeCommandFor`에서 codex는 null).
 - Hermes·OpenClaw는 3단계 수집기가 공통 이벤트(`session.started`, `work.started`, `work.waiting`, `work.failed`, `work.completed`, `session.ended`)로 바꿔서 보낸다.
+
+## 2단계: hook 설정 형식 (2026-12-17 확인)
+
+보고 프로그램 `web/public/agent/aidash-report.cjs`의 `TOOLS`가 이 내용을 따른다. 명령은 모두 `node "<설치폴더>/aidash-report.cjs" --biny-ai <도구> <이벤트>`이고 `timeout`은 초 단위다.
+
+### Claude Code
+- 파일: `%USERPROFILE%\.claude\settings.json`. `CLAUDE_CONFIG_DIR`가 있으면 그 폴더의 `settings.json`(출처: https://code.claude.com/docs/en/settings).
+- 구조: `{"hooks": {"<이벤트>": [{"matcher"?: "...", "hooks": [{"type": "command", "command": "...", "timeout": 5}]}]}}`.
+- 이벤트: `SessionStart`, `UserPromptSubmit`, `Notification`(matcher `permission_prompt`), `Stop`, `StopFailure`, `Interrupt`(matcher 값 `user`·`session`·`system`, 우리는 matcher 없이 모두 받음), `SessionEnd`(도구가 1.5초 예산을 둠).
+- Windows 실행 셸: Git Bash, 없으면 PowerShell.
+- 출처: https://code.claude.com/docs/en/hooks
+
+### Codex
+- 파일: `%USERPROFILE%\.codex\hooks.json`, `CODEX_HOME`이 있으면 그 아래. 같은 층의 `config.toml [hooks]`와 함께 있으면 둘 다 읽고 시작할 때 경고한다.
+- 구조: Claude Code와 같은 `{"hooks": {"<이벤트>": [{"matcher"?, "hooks": [{"type":"command","command","timeout"}]}]}}`.
+- 이벤트: `SessionStart`, `UserPromptSubmit`, `PermissionRequest`(matcher 없음 = 모든 승인), `Stop`(입력에 `last_assistant_message`), `SessionEnd`(기본 1초, 최대 3초).
+- `Interrupt`는 공개 소스에 있으나 사용자 버전 확인 뒤 추가.
+- 출처: `openai/codex` 저장소 `codex-rs/hooks/src/events/` (`session_end.rs`, `stop.rs`, `permission_request.rs`, `interrupt.rs`). 공식 문서 https://developers.openai.com/codex/hooks 는 이 개발 환경에서 열리지 않음.
+
+### Antigravity
+- 파일: `%USERPROFILE%\.gemini\config\hooks.json`. 이 폴더는 hook을 처음 넣기 전에는 없을 수 있어, `~/.gemini/antigravity`, `antigravity-cli`, `antigravity-ide`, `config` 중 하나가 있으면 설치 대상으로 본다.
+- 구조: 최상위가 이름 붙은 묶음. matcher가 없는 이벤트는 핸들러 배열을 바로 둔다.
+  ```json
+  { "biny-ai": { "SessionStart": [{ "type": "command", "command": "...", "timeout": 5 }],
+                 "PreInvocation": [{ "type": "command", "command": "...", "timeout": 5 }],
+                 "Stop": [{ "type": "command", "command": "...", "timeout": 5 }] } }
+  ```
+- stdin: `conversationId`, `rootConversationId`(하위 에이전트면 다름), `workspacePaths`, `invocationNum`(제3자 보고로는 `executionNum`), `Stop`의 `terminationReason`.
+- Windows 실행 셸: cmd.
+- 근거: Antigravity 검수자의 공식 문서 대조(2차 검수), 검색 결과 요약. 이 개발 환경에서는 https://antigravity.google/docs/hooks/ 가 열리지 않음. **현장 확인 필요**: 미리보기 구조, 두 번째 프롬프트의 작업 시작, `terminationReason` 실제 값.

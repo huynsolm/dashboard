@@ -18,6 +18,7 @@ const TABLE: Record<string, Record<string, EventKind>> = {
     Notification: 'approval',
     Stop: 'waiting',
     StopFailure: 'error',
+    Interrupt: 'canceled',
     SessionEnd: 'session_end',
   },
   codex: {

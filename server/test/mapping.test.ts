@@ -11,6 +11,7 @@ test('mapping', () => {
   expect(mapEvent('gemini', 'AfterAgent', {})).toBe('waiting');
   expect(mapEvent('claude-code', 'PostToolUse', {})).toBe('other');
   expect(mapEvent('claude-code', 'StopFailure', {})).toBe('error');
+  expect(mapEvent('claude-code', 'Interrupt', {})).toBe('canceled');
   expect(mapEvent('hermes', 'work.completed', {})).toBe('work_done');
   expect(mapEvent('openclaw', 'work.failed', {})).toBe('error');
   expect(mapEvent('perplexity', 'Stop', {})).toBe('other');
