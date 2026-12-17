@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { del, get, patch, post } from '../api';
 import { CopyButton } from '../components/CopyButton';
 import { importSizeProblem } from '../backupLimit';
-import { fullTime } from '../labels';
-import type { Device, Settings as S, SystemStatus } from '../types';
+import { EVENT_KIND_LABEL, fullTime } from '../labels';
+import type { Device, DeviceEvent, Settings as S, SystemStatus } from '../types';
 
 function uptime(sec: number): string {
   const d = Math.floor(sec / 86400);
@@ -13,10 +13,57 @@ function uptime(sec: number): string {
 }
 const pct = (v: number | null) => (v === null ? '확인 불가' : `${v}%`);
 
+const CHECKSUMS_URL = 'https://github.com/huynsolm/dashboard/blob/main/docs/agent-checksums.md';
+const quickCmd = (file: string) => `irm ${location.origin}/agent/${file}.ps1 | iex`;
+const verifyCmd = (file: string) => `irm ${location.origin}/agent/${file}.ps1 -OutFile $env:TEMP\\biny-${file}.ps1; Get-FileHash $env:TEMP\\biny-${file}.ps1`;
+
+// 해시를 GitHub 저장소 값과 비교한 뒤 실행하는 방법. 서버만 바뀐 경우를 알아챌 수 있다.
+function VerifyHint({ file, label }: { file: 'install' | 'uninstall'; label: string }) {
+  return (
+    <>
+      <code className="cmd">{verifyCmd(file)}</code>
+      <div className="row">
+        <CopyButton text={verifyCmd(file)} label={label} className="btn small" />
+      </div>
+      <p className="muted small">
+        해시가 GitHub 저장소의{' '}
+        <a href={CHECKSUMS_URL} target="_blank" rel="noopener noreferrer">
+          docs/agent-checksums.md
+        </a>
+        와 같으면 실행하세요
+      </p>
+      <p className="muted small">해시가 다르면 설치하지 말고 잠시 뒤 다시 확인하세요</p>
+    </>
+  );
+}
+
+function RecentEvents({ events }: { events: DeviceEvent[] | null }) {
+  if (!events) return <p className="muted small">불러오는 중…</p>;
+  if (events.length === 0) return <p className="muted small">아직 받은 이벤트가 없습니다</p>;
+  return (
+    <ul className="plain small">
+      {events.map((e, i) => (
+        <li key={i}>{`${e.toolName} · ${e.event} · ${EVENT_KIND_LABEL[e.kind] ?? e.kind} · ${fullTime(e.receivedAt)}`}</li>
+      ))}
+    </ul>
+  );
+}
+
 function Devices() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [name, setName] = useState('');
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
+  const [recent, setRecent] = useState<Record<number, DeviceEvent[] | null>>({});
+  const toggleRecent = async (id: number) => {
+    if (id in recent) return setRecent(({ [id]: _, ...rest }) => rest);
+    setRecent((r) => ({ ...r, [id]: null }));
+    try {
+      const list = await get<DeviceEvent[]>(`/api/devices/${id}/events?limit=5`);
+      setRecent((r) => (id in r ? { ...r, [id]: list } : r));
+    } catch {
+      setRecent(({ [id]: _, ...rest }) => rest);
+    }
+  };
   const load = () => get<Device[]>('/api/devices').then(setDevices);
   useEffect(() => {
     load();
@@ -31,13 +78,23 @@ function Devices() {
   return (
     <section className="card">
       <h2>기기</h2>
-      <p className="muted small">PC마다 토큰을 하나씩 발급해 보고 스크립트에 넣습니다. 토큰은 발급할 때 한 번만 보입니다.</p>
+      <p className="muted small">PC마다 토큰을 하나씩 발급해 설치 스크립트에 넣습니다. 토큰은 발급할 때 한 번만 보입니다.</p>
       {issued && (
         <div className="notice">
-          <strong>{issued.name}</strong> 토큰 — 지금 복사해 두세요. 다시 볼 수 없습니다.
+          <strong>{issued.name}</strong>
+          <p className="small">설치 중에 이 토큰을 붙여 넣으세요. 이 화면을 닫으면 다시 볼 수 없습니다.</p>
           <code className="cmd">{issued.token}</code>
           <div className="row">
             <CopyButton text={issued.token} label="토큰 복사" className="btn small" />
+          </div>
+          <h3>이 PC의 PowerShell에 붙여 넣으세요</h3>
+          <code className="cmd">{quickCmd('install')}</code>
+          <div className="row">
+            <CopyButton text={quickCmd('install')} label="설치 명령 복사" className="btn small" />
+          </div>
+          <p className="small">먼저 확인하고 설치하려면 (회사 PC 권장)</p>
+          <VerifyHint file="install" label="확인 후 설치 명령 복사" />
+          <div className="row">
             <button className="btn small ghost" onClick={() => setIssued(null)}>
               닫기
             </button>
@@ -46,26 +103,32 @@ function Devices() {
       )}
       <ul className="plain">
         {devices.map((d) => (
-          <li key={d.id} className="row wrap">
-            <strong className={d.revoked ? 'done-text' : ''}>{d.name}</strong>
-            <span className="muted small">{d.revoked ? '폐기됨' : d.lastSeenAt ? `마지막 수신 ${fullTime(d.lastSeenAt)}` : '아직 수신 없음'}</span>
-            {!d.revoked && (
-              <>
-                <label className="check small">
-                  <input type="checkbox" checked={d.allowPromptTitle} onChange={async (e) => (await patch(`/api/devices/${d.id}`, { allowPromptTitle: e.target.checked }), load())} /> 프롬프트 제목 허용
-                </label>
-                <button
-                  className="btn small danger"
-                  onClick={async () => {
-                    if (!confirm(`'${d.name}' 기기 토큰을 폐기할까요?`)) return;
-                    await del(`/api/devices/${d.id}`);
-                    load();
-                  }}
-                >
-                  폐기
-                </button>
-              </>
-            )}
+          <li key={d.id}>
+            <div className="row wrap">
+              <strong className={d.revoked ? 'done-text' : ''}>{d.name}</strong>
+              <span className="muted small">{d.revoked ? '폐기됨' : d.lastSeenAt ? `마지막 수신 ${fullTime(d.lastSeenAt)}` : '아직 수신 없음'}</span>
+              {!d.revoked && (
+                <>
+                  <label className="check small">
+                    <input type="checkbox" checked={d.allowPromptTitle} onChange={async (e) => (await patch(`/api/devices/${d.id}`, { allowPromptTitle: e.target.checked }), load())} /> 프롬프트 제목 허용
+                  </label>
+                  <button className="btn small" onClick={() => toggleRecent(d.id)} aria-expanded={d.id in recent}>
+                    최근 이벤트
+                  </button>
+                  <button
+                    className="btn small danger"
+                    onClick={async () => {
+                      if (!confirm(`'${d.name}' 기기 토큰을 폐기할까요?`)) return;
+                      await del(`/api/devices/${d.id}`);
+                      load();
+                    }}
+                  >
+                    폐기
+                  </button>
+                </>
+              )}
+            </div>
+            {!d.revoked && d.id in recent && <RecentEvents events={recent[d.id]} />}
           </li>
         ))}
       </ul>
@@ -73,6 +136,11 @@ function Devices() {
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="기기 이름 (예: 집 PC)" required maxLength={40} aria-label="기기 이름" />
         <button className="btn small">토큰 발급</button>
       </form>
+      <p className="small">{`제거: ${quickCmd('uninstall')}`}</p>
+      <div className="row">
+        <CopyButton text={quickCmd('uninstall')} label="제거 명령 복사" className="btn small" />
+      </div>
+      <VerifyHint file="uninstall" label="확인 후 제거 명령 복사" />
     </section>
   );
 }

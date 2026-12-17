@@ -99,6 +99,8 @@ export type Tool = {
 };
 
 export type Device = { id: number; name: string; allowPromptTitle: boolean; lastSeenAt: string | null; revoked: boolean };
+// 기기별 최근 이벤트 (GET /api/devices/:id/events)
+export type DeviceEvent = { tool: string; toolName: string; event: string; kind: string; at: string; receivedAt: string };
 export type SystemStatus = { uptimeSec: number; diskUsedPct: number | null; memUsedPct: number | null; appMemMb: number };
 export type Settings = { staleHours: number; hostingerUrl: string };
 
