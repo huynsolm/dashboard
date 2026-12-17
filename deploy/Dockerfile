@@ -8,7 +8,8 @@ COPY web/package.json web/
 RUN npm ci --ignore-scripts
 COPY server server
 COPY web web
-RUN npm run build && npm prune --omit=dev && mkdir -p server/node_modules
+# 체크아웃 권한(umask 077 등)과 상관없이 실행 계정(10001)이 읽을 수 있게 한다. 쓰기 권한은 주지 않는다.
+RUN npm run build && npm prune --omit=dev && mkdir -p server/node_modules && chmod -R a+rX,go-w /app
 
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production \

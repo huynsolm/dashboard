@@ -12,21 +12,31 @@
 # cgroup 최대치는 페이지 캐시와 docker exec로 띄운 보조 프로세스까지 합쳐지므로 참고로만 출력한다.
 #
 # 아래 중 하나라도 어긋나면 0이 아닌 값으로 끝난다:
+#   시작 전: Docker Memory·MemorySwap 설정과 컨테이너 안 cgroup 한도가 모두 256MiB(아니면 운영 조건 검증이 아니므로 실패)
 #   매 회 HTTP 200, OOM 없음, 컨테이너 실행 중·재시작 0회, 행 수 일치, 최대 메모리 측정 성공·상한 이하, JSON 크기 ≤ 한도
+#   PORT 기본값은 비어 있는 임의 포트, 컨테이너 이름은 실행마다 다르다(동시에 돌려도 서로 지우지 않는다).
 set -euo pipefail
-IMG=$1; N=$2; R=${3:-3}; MODE=${MODE:-links}; LIMIT_BYTES=${LIMIT_BYTES:-$((10 * 1024 * 1024))}; MAX_RSS_MIB=${MAX_RSS_MIB:-224}
-NAME=biny-memcheck; PORT=3090; T=$(mktemp -d)
+IMG=$1; N=$2; R=${3:-3}; MODE=${MODE:-links}; LIMIT_BYTES=${LIMIT_BYTES:-$((8 * 1024 * 1024))}; MAX_RSS_MIB=${MAX_RSS_MIB:-224}
+MEM=$((256 * 1024 * 1024))
+NAME=biny-memcheck-$$-$RANDOM; T=$(mktemp -d)
+PORT=${PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
 cleanup() { docker rm -f $NAME >/dev/null 2>&1 || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+mib() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1024 }'; } # KiB → MiB(소수 첫째 자리)
 
 install -d -m 700 -o 10001 -g 10001 "$T/d" "$T/b"
-docker rm -f $NAME >/dev/null 2>&1 || true
 docker run -d --name $NAME --user 10001:10001 --read-only --tmpfs /tmp --memory 256m --memory-swap 256m \
   -e NODE_OPTIONS=--max-old-space-size=160 -e COOKIE_SECURE=false \
   -v "$T/d":/data -v "$T/b":/backups -p 127.0.0.1:$PORT:3080 "$IMG" >/dev/null
 for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:$PORT/api/health >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS http://127.0.0.1:$PORT/api/health >/dev/null || fail "서버가 뜨지 않음"
+
+# 운영과 같은 256MiB 제한이 실제로 걸렸는지 확인한다(cgroup v2 memory.max / v1 memory.limit_in_bytes)
+cfg=$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' $NAME)
+[ "$cfg" = "$MEM $MEM" ] || fail "Docker 메모리 설정 $cfg (기대 $MEM $MEM)"
+limit=$(docker exec $NAME sh -c 'if [ -f /sys/fs/cgroup/memory.max ]; then cat /sys/fs/cgroup/memory.max; elif [ -f /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then cat /sys/fs/cgroup/memory/memory.limit_in_bytes; fi')
+[ "$limit" = "$MEM" ] || fail "컨테이너 안 cgroup 메모리 한도 ${limit:-없음} (기대 $MEM): 이 환경에서는 운영 조건 검증이 안 된다"
 
 # 로그인(테스트용 계정, 컨테이너와 함께 지워진다)
 printf 'mem-password-1234\nmem-password-1234\n' | docker exec -i $NAME node server/dist/auth/cli.js set-password >/dev/null
@@ -78,7 +88,7 @@ for i in $(seq 1 "$R"); do
   peak=$(docker exec $NAME cat "$peak_file")
   hwm=$(docker exec $NAME sh -c "sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' /proc/1/status")
   [[ "$peak" =~ ^[0-9]+$ && "$hwm" =~ ^[0-9]+$ ]] || fail "${i}회: 최대 메모리 측정 실패(cgroup=$peak, VmHWM=$hwm)"
-  echo "run=$i status=$st rows=$cnt serverMaxRssMiB=$((hwm / 1024)) cgroupPeakMiB=$((peak / 1048576))"
-  [ $((hwm / 1024)) -le "$MAX_RSS_MIB" ] || fail "${i}회: 서버 최대 RSS $((hwm / 1024))MiB > ${MAX_RSS_MIB}MiB"
+  echo "run=$i status=$st rows=$cnt serverMaxRssMiB=$(mib "$hwm") cgroupPeakMiB=$((peak / 1048576))"
+  [ "$hwm" -le $((MAX_RSS_MIB * 1024)) ] || fail "${i}회: 서버 최대 RSS $(mib "$hwm")MiB > ${MAX_RSS_MIB}MiB"
 done
-echo "OK image=$IMG mode=$MODE rows=$N json=${bytes}B ($((bytes * 100 / 1048576 / 100)).$(((bytes * 100 / 1048576) % 100))MiB) runs=$R idleRssMiB=$((idle / 1024)) serverMaxRssMiB=$((hwm / 1024)) cgroupPeakMiB=$((peak / 1048576))"
+echo "OK image=$IMG mode=$MODE rows=$N json=${bytes}B ($(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1048576 }')MiB) runs=$R idleRssMiB=$(mib "$idle") serverMaxRssMiB=$(mib "$hwm") cgroupLimit=$limit cgroupPeakMiB=$((peak / 1048576))"

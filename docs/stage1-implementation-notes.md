@@ -103,3 +103,11 @@ Each finding was checked against the code; every fix below has a test that faile
 - Ruling: statement cache key uses sorted column names; failure to delete the pre-import backup no longer masks the original 400 (Antigravity) — none
 - Deferred: keep the pre-import backup on storage/SQLite system errors (Codex R5-05) to stage 2
 - `scripts/import-memory-check.sh` now repeats imports in one container, fails on any of HTTP/OOM/restart/row count/peak (>224MiB)/size, uses compact JSON with distinct timestamps, and detects cgroup v1/v2
+
+## R6 (Codex "fix then deploy", Antigravity "deploy ok")
+
+- Ruling: JSON import limit 8MB (was 10MB) — under a verified 256MiB cgroup limit, 5 repeated 10MB imports peaked at 208–213MiB (11–15MiB under the 224MiB bar) and Codex measured 226–228MiB elsewhere; 8MB peaks at 183–190MiB — larger restores use SQLite backups
+- Ruling: `checkRow` accepts only finite numbers — `1e400` parses to Infinity and was stored — none
+- Ruling: the import gate is released by the handler's `finally` once the handler has started; an abort before that still releases at once — an abort during `sqliteBackup` let the next request parse its body before the inner 409 — none
+- Ruling: the image build makes `/app` world-readable and not group/other-writable — a checkout with umask 077 produced 0600 migrations that UID 10001 could not read — none
+- `scripts/import-memory-check.sh`: refuses to measure unless Docker Memory/MemorySwap and the in-container cgroup limit are 256MiB; compares VmHWM in KiB; unique container name and free port

@@ -310,10 +310,10 @@ test('불러오기 요청이 진행 중이면 다음 요청은 본문을 읽기 
   expect((await call('POST', '/api/backup/import', file)).statusCode).toBe(200);
 });
 
-test('불러오기 한도는 10MB: 상태 API가 알려 주고, 넘는 본문은 413', async () => {
+test('불러오기 한도는 8MB: 상태 API가 알려 주고, 넘는 본문은 413', async () => {
   const { app, call, cookie } = authedApp({ now: () => NOW });
-  expect((await call('GET', '/api/backup/status')).json().importLimitBytes).toBe(10 * 1024 * 1024);
-  const big = `{"version":1,"pad":"${'x'.repeat(10 * 1024 * 1024)}"}`;
+  expect((await call('GET', '/api/backup/status')).json().importLimitBytes).toBe(8 * 1024 * 1024);
+  const big = `{"version":1,"pad":"${'x'.repeat(8 * 1024 * 1024)}"}`;
   const r = await app.inject({ method: 'POST', url: '/api/backup/import', headers: { cookie, 'content-type': 'application/json' }, payload: big });
   expect(r.statusCode).toBe(413);
   expect((await call('POST', '/api/backup/import', (await call('GET', '/api/backup/export')).json())).statusCode).toBe(200); // 413 뒤에도 잠금이 풀린다
@@ -325,4 +325,27 @@ test('nginx 업로드 한도와 서버 불러오기 한도가 같다', async () 
   const conf = readFileSync(new URL('../../deploy/nginx/biny-ai.conf', import.meta.url), 'utf8');
   const m = conf.match(/client_max_body_size\s+(\d+)m;/);
   expect(Number(m?.[1]) * 1024 * 1024).toBe(IMPORT_BODY_LIMIT);
+});
+
+test('불러오기: JSON 숫자가 너무 커서 Infinity가 되면 400, DB와 백업 폴더는 그대로', async () => {
+  const { app, call, cookie, deps } = authedApp({ now: () => NOW });
+  await call('POST', '/api/projects', { name: 'p' });
+  const exp = JSON.stringify((await call('GET', '/api/backup/export')).json());
+  const body = exp.replace(/"pinned":0/, '"pinned":1e400'); // 표준 JSON 숫자지만 JS에서는 Infinity
+  expect(body).not.toBe(exp);
+  const r = await app.inject({ method: 'POST', url: '/api/backup/import', headers: { cookie, 'content-type': 'application/json' }, payload: body });
+  expect(r.statusCode).toBe(400);
+  expect(deps.db.prepare('select pinned from projects').all()).toEqual([{ pinned: 0 }]);
+  const dir = deps.config.backupDir;
+  expect(existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith('pre-import-')) : []).toEqual([]);
+});
+
+test('불러오기: 직접 호출로 NaN·Infinity를 넘겨도 400', async () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const { db } = filledDb();
+    const file = JSON.parse(JSON.stringify(exportJson(db, NOW)));
+    file.data.projects[0].pinned = bad;
+    const err = await importJson(db, file, tmpDir(), NOW).then(() => null, (e) => e);
+    expect(err?.status ?? err?.statusCode, String(bad)).toBe(400);
+  }
 });

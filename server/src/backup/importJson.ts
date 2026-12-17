@@ -17,11 +17,12 @@ const BackupSchema = z.object({
   data: z.object(Object.fromEntries(IMPORT_ORDER.map((t) => [t, z.array(z.unknown())])) as Record<TableName, z.ZodArray<z.ZodUnknown>>),
 });
 
-/** 행은 객체, 칸 값은 문자열·숫자·null만 받는다. */
+/** 행은 객체, 칸 값은 문자열·유한한 숫자·null만 받는다. */
 function checkRow(t: TableName, row: unknown): asserts row is Record<string, unknown> {
   if (typeof row !== 'object' || row === null || Array.isArray(row)) throw new Error(`${t}: 행 형식이 올바르지 않습니다`);
   for (const [k, v] of Object.entries(row)) {
-    if (v !== null && typeof v !== 'string' && typeof v !== 'number') throw new Error(`${t}.${k}: 값 형식이 올바르지 않습니다`);
+    // 1e400 같은 표준 JSON 숫자도 JS에서는 Infinity가 된다. 유한한 숫자만 받는다.
+    if (v !== null && typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) throw new Error(`${t}.${k}: 값 형식이 올바르지 않습니다`);
   }
 }
 
