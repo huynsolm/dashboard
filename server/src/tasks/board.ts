@@ -54,6 +54,31 @@ function recentLinks(db: Database): LinkView[] {
   return out;
 }
 
+// 오늘까지 마감인 미완료 할 일(KST). 보드와 오피스가 같이 쓴다.
+export function todayTodos(db: Database, now: Date): TodoView[] {
+  const today = kstDate(now);
+  return (
+    db
+      .prepare(
+        `select td.*, p.name project_name from todos td join projects p on p.id = td.project_id
+         where td.status != 'done' and td.due_date is not null and td.due_date <= ? order by td.due_date, td.id`,
+      )
+      .all(today) as (Record<string, unknown> & { project_name: string; due_date: string })[]
+  ).map((r) => ({
+    id: r.id as number,
+    projectId: r.project_id as number,
+    title: r.title as string,
+    status: r.status as Todo['status'],
+    startDate: r.start_date as string | null,
+    dueDate: r.due_date,
+    completedAt: r.completed_at as string | null,
+    url: r.url as string | null,
+    createdAt: r.created_at as string,
+    projectName: r.project_name,
+    overdue: r.due_date < today,
+  }));
+}
+
 export function getBoard(db: Database, now: Date, opts: { all?: boolean } = {}): Board {
   const hours = staleHours(db);
   const conflicts = conflictingTaskIds(db, now, hours);
@@ -94,27 +119,7 @@ export function getBoard(db: Database, now: Date, opts: { all?: boolean } = {}):
 
   const unassigned = views.filter((v) => v.row.project_id === null && onCard(v)).map((v) => v.view).sort(byUrgency);
 
-  const today = kstDate(now);
-  const todos = (
-    db
-      .prepare(
-        `select td.*, p.name project_name from todos td join projects p on p.id = td.project_id
-         where td.status != 'done' and td.due_date is not null and td.due_date <= ? order by td.due_date, td.id`,
-      )
-      .all(today) as (Record<string, unknown> & { project_name: string; due_date: string })[]
-  ).map((r) => ({
-    id: r.id as number,
-    projectId: r.project_id as number,
-    title: r.title as string,
-    status: r.status as Todo['status'],
-    startDate: r.start_date as string | null,
-    dueDate: r.due_date,
-    completedAt: r.completed_at as string | null,
-    url: r.url as string | null,
-    createdAt: r.created_at as string,
-    projectName: r.project_name,
-    overdue: r.due_date < today,
-  }));
+  const todos = todayTodos(db, now);
 
   return {
     today: { todos },
