@@ -124,8 +124,9 @@ test('미리보기 상세를 연 채 미리보기를 끄면 패널이 닫히고 
   expect((get as unknown as { mock: { calls: unknown[][] } }).mock.calls.some((c) => String(c[0]).startsWith('/api/tasks/'))).toBe(false);
 });
 
-function detailOf(id: number, title: string): TaskDetail {
-  return { ...otask({ id, title }), status: 'running', notes: `${title} 메모`, completedBy: null, remote: null, events: [], session: null };
+// 서버는 같은 업무에 같은 도구·시작 시각을 돌려준다
+function detailOf(t: ReturnType<typeof otask>): TaskDetail {
+  return { ...t, status: 'running', notes: `${t.title} 메모`, completedBy: null, remote: null, events: [], session: null };
 }
 
 test('다른 업무를 고르면 이전 업무 내용이 남지 않는다', async () => {
@@ -136,7 +137,7 @@ test('다른 업무를 고르면 이전 업무 내용이 남지 않는다', asyn
   await screen.findByRole('heading', { name: '4F 개발팀' });
   auto = null;
   fireEvent.click(screen.getByRole('button', { name: /^Claude Code, 작업 중, A 업무/ }));
-  await act(async () => pending.find((p) => p.url === '/api/tasks/1')!.resolve(detailOf(1, 'A 업무')));
+  await act(async () => pending.find((p) => p.url === '/api/tasks/1')!.resolve(detailOf(a)));
   expect(await screen.findByText('A 업무 메모')).toBeTruthy();
   const panel = screen.getByRole('complementary', { name: '실시간 세션' });
   fireEvent.click(within(panel).getByRole('button', { name: /Claude Code #2/ }));
@@ -252,4 +253,20 @@ test('숨은 탭에서는 실시간 이벤트가 와도 받지 않고, 돌아오
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   await act(async () => document.dispatchEvent(new Event('visibilitychange')));
   expect(calls()).toBe(base + 1);
+});
+
+test('숨은 동안 업무가 지워지고 같은 번호로 다른 업무가 생기면, 돌아왔을 때 삭제 안내를 보인다', async () => {
+  const t = otask({ id: 3, title: 'manual', tool: 'chatgpt', toolName: 'ChatGPT', startedAt: '2026-12-16T00:00:00.000Z' });
+  const gpt = otool({ slug: 'chatgpt', name: 'ChatGPT', kind: 'chat', autoCollect: false, connection: 'manual', seats: [seat({ sessionId: null, task: t })] });
+  let detail: TaskDetail = { ...t, status: 'running', notes: '', completedBy: null, remote: null, events: [], session: null };
+  auto = (url) => (url === '/api/office' ? office({ tools: [gpt] }) : detail);
+  render(<Office night={false} />);
+  fireEvent.click(await screen.findByRole('button', { name: /^ChatGPT, 수동 기록, manual/ }));
+  await screen.findByRole('dialog', { name: 'manual' });
+  // 숨은 동안 3번이 지워지고 Gemini의 새 업무가 3번을 받았다
+  detail = { ...detail, title: 'replacement', tool: 'gemini', toolName: 'Gemini', startedAt: '2026-12-16T01:00:00.000Z' };
+  await act(async () => FakeES.all[0].emit('board'));
+  const dialog = screen.getByRole('dialog', { name: 'manual' });
+  expect(within(dialog).getByText('이 업무는 더 이상 없습니다')).toBeTruthy();
+  expect(dialog.textContent).not.toContain('replacement');
 });

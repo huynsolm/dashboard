@@ -25,6 +25,14 @@ export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: Of
     get<TaskDetail>(`/api/tasks/${taskId}`)
       .then((d) => {
         if (!alive) return;
+        // 같은 번호라도 도구나 시작 시각이 다르면 다른 업무다(지운 번호가 다시 쓰인 경우). 지워진 것으로 본다.
+        const picked = seat.task;
+        if (picked && (d.tool !== picked.tool || d.startedAt !== picked.startedAt)) {
+          setGone(true);
+          setDetail(null);
+          setProblem('이 업무는 더 이상 없습니다');
+          return;
+        }
         setDetail(d);
         setProblem('');
       })
@@ -39,6 +47,8 @@ export function DetailPanel(props: { taskId: number | null; seat: Seat; tool: Of
     return () => {
       alive = false;
     };
+  // seat는 실시간 갱신마다 새 값이 오므로 의존성에서 뺀다(고른 업무의 번호·도구·시작 시각은 key로 고정됨)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId, demo, refreshKey, gone]);
 
   useEffect(() => {
