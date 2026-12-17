@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 // 경로는 / 로 잇는다(Windows에서도 동작하고 hook 명령과 같은 모양).
 function joinPath(...parts) {
@@ -263,6 +263,342 @@ async function runHook(dir, tool, event) {
   spawnFlush(dir);
 }
 
+// ---------- 전송 ----------
+
+const QUEUE_MAX = 500;
+const BATCH = 20;
+const MAX_ROUNDS = 10;
+const LOCK_STALE_MS = 60 * 1000;
+const STATE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const SENT_FIELDS = ['eventId', 'tool', 'event', 'sessionId', 'at', 'remote', 'branch', 'terminationReason'];
+
+// 서버 server/src/projects/remote.ts 와 같은 규칙(테스트가 결과를 비교한다).
+function normalizeRemote(url) {
+  const s = String(url).trim();
+  if (!s || /\s/.test(s)) return null;
+  let host;
+  let p;
+  const scp = /^(?:[^@/]+@)?([A-Za-z0-9.-]+):(?!\/\/)([^\s]+)$/.exec(s);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+    let u;
+    try {
+      u = new URL(s);
+    } catch {
+      return null;
+    }
+    if (!['http:', 'https:', 'ssh:', 'git:'].includes(u.protocol)) return null;
+    host = u.hostname;
+    p = u.pathname;
+  } else if (scp && !/^\d+$/.test(scp[2].split('/')[0])) {
+    host = scp[1];
+    p = scp[2];
+  } else if (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}\//.test(s)) {
+    const i = s.indexOf('/');
+    host = s.slice(0, i);
+    p = s.slice(i);
+  } else {
+    return null;
+  }
+  const parts = p
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .split('/')
+    .filter(Boolean);
+  if (!host.includes('.') || parts.length < 2) return null;
+  if (parts.some((x) => !/^[A-Za-z0-9._-]+$/.test(x))) return null;
+  return `${host}/${parts.join('/')}`.toLowerCase();
+}
+
+const lockPath = (dir) => path.join(dir, 'flush.lock');
+const hook = (deps, name) => deps.hooks && typeof deps.hooks[name] === 'function' && deps.hooks[name]();
+const setMtime = (file, ms) => fs.utimesSync(file, ms / 1000, ms / 1000);
+
+function lockOwner(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(lockPath(dir), 'utf8')).owner || null;
+  } catch {
+    return null;
+  }
+}
+
+function isStale(file, deps) {
+  return deps.now() - fs.statSync(file).mtimeMs > LOCK_STALE_MS;
+}
+
+// 잠금: 내용을 다 쓴 임시 파일을 link로 건다(이미 있으면 실패 = 원자적).
+// 수정 시각이 60초 넘게 그대로이고 주인이 죽었거나 내용을 못 읽으면 회수한다.
+function acquireLock(dir, deps) {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = lockPath(dir);
+  const owner = deps.ownerId();
+  const tmp = `${lock}.${owner}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, owner, createdAt: new Date(deps.now()).toISOString() }));
+  setMtime(tmp, deps.now());
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        fs.linkSync(tmp, lock);
+        return owner;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+      }
+      try {
+        if (!isStale(lock, deps)) return null;
+        let pid = null;
+        try {
+          pid = JSON.parse(fs.readFileSync(lock, 'utf8')).pid;
+        } catch {
+          pid = null; // 비었거나 깨짐: 오래됐으므로 버려진 것
+        }
+        if (typeof pid === 'number' && deps.pidAlive(pid)) return null;
+        const stale = `${lock}.stale-${owner}`;
+        fs.renameSync(lock, stale); // 동시에 회수해도 한 프로세스만 성공
+        hook(deps, 'afterReclaimRename');
+        if (isStale(stale, deps)) {
+          fs.unlinkSync(stale);
+        } else {
+          // 그 사이 다른 프로세스가 새로 건 잠금을 옮겼다: 되돌리고 물러난다
+          try {
+            fs.linkSync(stale, lock);
+          } catch {
+            // 이미 다른 잠금이 있으면 원래 주인은 소유 확인에서 멈춘다
+          }
+          fs.unlinkSync(stale);
+          return null;
+        }
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e; // 다른 프로세스가 먼저 치움: 다시 시도
+      }
+    }
+    return null;
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // 없음
+    }
+  }
+}
+
+// 아직 내 잠금이면 수정 시각만 갱신하고 true
+function touchLock(dir, owner, deps) {
+  if (lockOwner(dir) !== owner) return false;
+  try {
+    setMtime(lockPath(dir), deps.now());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function releaseLock(dir, owner) {
+  if (lockOwner(dir) !== owner) return;
+  try {
+    fs.unlinkSync(lockPath(dir));
+  } catch {
+    // 이미 없음
+  }
+}
+
+const listQueue = (dir) => {
+  try {
+    return fs
+      .readdirSync(path.join(dir, 'queue'))
+      .filter((f) => f.endsWith('.json'))
+      .sort();
+  } catch {
+    return [];
+  }
+};
+
+function status(dir) {
+  let orphaned = 0;
+  try {
+    orphaned = fs.readdirSync(path.join(dir, 'queue-orphaned')).filter((f) => f.endsWith('.json')).length;
+  } catch {
+    orphaned = 0;
+  }
+  return { queued: listQueue(dir).length, orphaned };
+}
+
+const unlinkQuiet = (file) => {
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    // 이미 없음(다른 전송 프로세스가 보냈음)
+  }
+};
+
+function gitInfo(deps, cwd, cache) {
+  if (cache.has(cwd)) return cache.get(cwd);
+  const run = (args) => {
+    try {
+      const out = deps.git(cwd, args);
+      return typeof out === 'string' ? out.trim() : null;
+    } catch {
+      return null;
+    }
+  };
+  const info = {};
+  const r = run(['remote', 'get-url', 'origin']);
+  const remote = r ? normalizeRemote(r) : null;
+  if (remote) info.remote = remote;
+  const b = run(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (b && b !== 'HEAD') info.branch = b.slice(0, 200);
+  cache.set(cwd, info);
+  return info;
+}
+
+async function sendOne(config, deps, item) {
+  const body = {};
+  for (const k of SENT_FIELDS) if (item[k] !== undefined) body[k] = item[k];
+  try {
+    const res = await deps.fetch(`${config.server.replace(/\/+$/, '')}/api/events`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+      redirect: 'error',
+    });
+    return res.status;
+  } catch {
+    return 'network';
+  }
+}
+
+async function flush(dir, config, deps) {
+  const result = { sent: 0, dropped: 0, orphaned: 0, stoppedBy: null };
+  const owner = acquireLock(dir, deps);
+  if (!owner) return { ...result, stoppedBy: 'locked' };
+  const q = path.join(dir, 'queue');
+  const cache = new Map();
+  let rounds = 0;
+  try {
+    while (rounds < MAX_ROUNDS && result.stoppedBy === null) {
+      let files = listQueue(dir);
+      if (files.length === 0) break;
+      rounds++;
+      if (files.length > QUEUE_MAX) {
+        const over = files.slice(0, files.length - QUEUE_MAX);
+        for (const f of over) unlinkQuiet(path.join(q, f));
+        result.dropped += over.length;
+        log(dir, `대기열 한도 ${QUEUE_MAX}건을 넘어 오래된 이벤트 ${over.length}건을 버림`);
+        files = files.slice(over.length);
+      }
+      for (let i = 0; i < files.length && result.stoppedBy === null; i += BATCH) {
+        const batch = [];
+        for (const f of files.slice(i, i + BATCH)) {
+          const file = path.join(q, f);
+          let item;
+          try {
+            item = JSON.parse(fs.readFileSync(file, 'utf8'));
+          } catch (e) {
+            if (e.code === 'ENOENT') continue;
+            unlinkQuiet(file);
+            result.dropped++;
+            log(dir, `읽을 수 없는 대기열 파일을 버림: ${f}`);
+            continue;
+          }
+          const t = item.target || {};
+          if (t.server !== config.server || t.deviceId !== config.deviceId) {
+            fs.mkdirSync(path.join(dir, 'queue-orphaned'), { recursive: true });
+            try {
+              fs.renameSync(file, path.join(dir, 'queue-orphaned', f));
+              result.orphaned++;
+              log(dir, '보낼 곳이 지금 설정과 다른 이벤트 1건을 queue-orphaned로 옮김');
+            } catch {
+              // 이미 옮겨짐
+            }
+            continue;
+          }
+          if (!item.gitDone) {
+            if (item.cwd) Object.assign(item, gitInfo(deps, item.cwd, cache));
+            delete item.cwd;
+            item.gitDone = true;
+            try {
+              writeAtomic(file, JSON.stringify(item));
+            } catch {
+              // 다른 전송 프로세스가 이미 보내고 지웠다
+            }
+          }
+          batch.push({ file, item });
+        }
+        for (const { file, item } of batch) {
+          if (!touchLock(dir, owner, deps)) {
+            result.stoppedBy = 'lost';
+            log(dir, '전송 잠금을 잃어 멈춤');
+            return result;
+          }
+          const code = await sendOne(config, deps, item);
+          if (code === 200 || code === 202) {
+            unlinkQuiet(file);
+            result.sent++;
+          } else if (code === 400) {
+            unlinkQuiet(file);
+            result.dropped++;
+            log(dir, `서버가 이벤트를 거절함(400): ${item.tool} ${item.event}`);
+          } else if (code === 401) {
+            result.stoppedBy = 401;
+            log(dir, '토큰이 폐기되었거나 올바르지 않음(401). 설정 화면에서 기기를 확인하고 다시 설치하세요');
+            break;
+          } else {
+            result.stoppedBy = 'retry';
+            log(dir, `전송 실패(${code}). 다음 hook 때 다시 보냄`);
+            break;
+          }
+        }
+      }
+    }
+  } finally {
+    if (result.stoppedBy !== 'lost') releaseLock(dir, owner);
+  }
+  hook(deps, 'afterRelease');
+  if (result.stoppedBy === null && listQueue(dir).length > 0) deps.spawnFollowUp();
+  return result;
+}
+
+function cleanState(dir) {
+  const st = path.join(dir, 'state');
+  try {
+    for (const f of fs.readdirSync(st)) {
+      const file = path.join(st, f);
+      if (Date.now() - fs.statSync(file).mtimeMs > STATE_MAX_AGE_MS) unlinkQuiet(file);
+    }
+  } catch {
+    // 폴더 없음
+  }
+}
+
+function realDeps(dir) {
+  return {
+    fetch: (...a) => fetch(...a),
+    git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toString('utf8'),
+    now: () => Date.now(),
+    pidAlive: (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e) {
+        return e.code === 'EPERM';
+      }
+    },
+    ownerId: () => crypto.randomUUID(),
+    spawnFollowUp: () => spawnFlush(dir),
+  };
+}
+
+async function runFlush(dir) {
+  let config;
+  try {
+    config = readConfig(dir);
+  } catch (e) {
+    log(dir, `config.json을 읽을 수 없음: ${e.message}`);
+    return;
+  }
+  cleanState(dir);
+  await flush(dir, config, realDeps(dir));
+}
+
 function finishHook() {
   process.stdout.write('{}', () => process.exit(0));
 }
@@ -279,7 +615,20 @@ async function main(argv) {
     finishHook();
     return;
   }
+  if (args[0] === '--flush') {
+    try {
+      await runFlush(dir);
+    } catch (e) {
+      log(dir, `전송 오류: ${e && e.message}`);
+    }
+    return;
+  }
+  if (args[0] === '--status') {
+    const st = status(dir);
+    console.log(`보내지 못한 이벤트 ${st.queued}건, 보관(다른 기기·서버용) ${st.orphaned}건`);
+    return;
+  }
 }
 
-module.exports = { TOOLS, joinPath, appDir, log, readStdin, buildEvent, markStarted, enqueue, main };
+module.exports = { TOOLS, joinPath, appDir, log, readStdin, buildEvent, markStarted, enqueue, normalizeRemote, acquireLock, releaseLock, flush, status, main };
 if (require.main === module) main(process.argv);
