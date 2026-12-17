@@ -88,12 +88,13 @@ df -h / | awk 'NR==2{print "disk free:", $4}'
 | DNS | 첫 줄 IP가 둘째 줄 목록에 있음 |
 | 3080 포트 | `3080 비어 있음` |
 | UID 10001 | `uid10001-check-done`만 나옴(그 앞에 아무 줄도 없음) |
-| docker compose | v2 버전 출력 |
+| docker compose | `Docker Compose version v2` 이상(v5 등 더 높은 버전도 통과). `docker compose`(플러그인)가 동작하면 된다. 옛 `docker-compose` v1만 있으면 실패 |
 | nginx -t | `test is successful` |
 | certbot | `certbot 계정 있음` |
 | /opt/biny-ai | `/opt/biny-ai 없음` |
 | 메모리 | available 600MB 이상 |
 | 디스크 | 여유 2GB 이상 |
+| 사이트 수(`wc -l`) | 1 이상. 0이면 멈춘다 |
 
 배포 전 상태를 남긴다(7단계에서 비교한다):
 
@@ -101,7 +102,9 @@ df -h / | awk 'NR==2{print "disk free:", $4}'
 ss -tlnp | awk 'NR>1{print $4}' | sort -u > ports-before.txt
 ps -eo user,comm,args | grep -Ei 'hermes|openclaw' | grep -v grep | awk '{print $1, $2}' | sort > procs-before.txt
 docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort > containers-before.txt
-grep -rhoE '^\s*server_name\s+[^;]+' /etc/nginx/sites-enabled/ | sed -E 's/^\s*server_name\s+//' | tr ' ' '\n' | grep -E '^[a-z0-9.-]+\.[a-z]+$' | sort -u > sites.txt
+# sites-enabled 안은 심볼릭 링크라 -r이 아니라 -R(링크를 따라감)을 쓴다
+grep -RhoE '^\s*server_name\s+[^;]+' /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | sed -E 's/^\s*server_name\s+//' | tr -s ' \t' '\n' | grep -E '^[a-z0-9.-]+\.[a-z]+$' | sort -u > sites.txt
+wc -l < sites.txt
 while read -r h; do printf '%s %s\n' "$h" "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/")"; done < sites.txt > sites-before.txt
 tar czf nginx-$(date +%Y%m%d-%H%M%S).tar.gz -C /etc nginx
 ls -l /root/biny-ai-predeploy
