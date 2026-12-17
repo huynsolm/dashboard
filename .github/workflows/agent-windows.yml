@@ -26,7 +26,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      # 보고 프로그램 테스트는 서버의 네이티브 모듈(better-sqlite3, argon2)이 필요 없다. 컴파일 도구가 없는 Windows 러너에서 빌드하지 않는다.
+      - run: npm ci --ignore-scripts
       - name: Agent tests
         working-directory: server
         run: npx vitest run test/agent
