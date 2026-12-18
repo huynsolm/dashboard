@@ -70,6 +70,7 @@ export function Today() {
     setMorePending([]);
     setPendingNext(null);
     setEditing(new Set());
+    setMsg('');
     load();
   }, [date, load]);
   useLive(load);
@@ -105,7 +106,7 @@ export function Today() {
       setMorePending((x) => [...x, ...t.pending]);
       setPendingNext(t.pendingNext);
     } catch (e) {
-      fail(e, '더 불러오지 못했습니다');
+      if (d === dateRef.current) fail(e, '더 불러오지 못했습니다');
     }
   };
   const loadMoreAi = async () => {
@@ -117,7 +118,7 @@ export function Today() {
       setAi((x) => [...x, ...r.tasks]);
       setAiNext(r.next);
     } catch (e) {
-      fail(e, '더 불러오지 못했습니다');
+      if (d === dateRef.current) fail(e, '더 불러오지 못했습니다');
     }
   };
 
@@ -278,11 +279,12 @@ export function Today() {
 
 function AiRow({ task: t, choices, onAdd, onLink }: { task: AiTask; choices: WorkItem[]; onAdd(t: AiTask, id: number): void; onLink(t: AiTask, id: number): void }) {
   // 연결된 업무가 오늘 목록에 있을 때만 미리 고른다(보이지 않는 업무를 고치지 않게)
-  const [picked, setPick] = useState<string>(() => {
-    const id = t.workItemIds.find((x) => choices.some((c) => c.id === x));
-    return id ? String(id) : '';
-  });
-  const pick = choices.some((c) => String(c.id) === picked) ? picked : '';
+  // 사용자가 고르기 전에는 지금 목록에 있는 연결 업무를 기본으로 쓴다(목록이 나중에 와도). 직접 고르거나 비우면 그 값을 지킨다.
+  const [picked, setPicked] = useState<string | null>(null);
+  const setPick = (v: string) => setPicked(v);
+  const linked = t.workItemIds.find((x) => choices.some((c) => c.id === x));
+  const want = picked ?? (linked ? String(linked) : '');
+  const pick = choices.some((c) => String(c.id) === want) ? want : '';
   return (
     <li>
       <div className="row wrap">

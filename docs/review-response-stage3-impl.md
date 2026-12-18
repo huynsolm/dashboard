@@ -29,3 +29,14 @@
 서버 테스트 427개, 웹 테스트 200개 통과, `npm run build` 성공. 보고서 표 첫 열이 보이는지 PC 1280px·휴대폰 390px에서 다시 확인했습니다.
 
 남은 확인(배포 전): 실제 시트 붙여넣기(`docs/stage3-field-check.md`), Docker가 있는 PC에서 `scripts/work-memory-check.sh`.
+
+## 반영 확인 후 추가 수정 (df38e23 → 이 개정)
+
+반영 확인: Antigravity "병합 진행"(새 문제 없음), Codex "고친 뒤 진행"(아래 4건, 지난 지적 13건은 반영됨, A-P3I-04·A-P3I-05②는 아래 R-03·R-01로 보완).
+
+| 지적 | 반영 | 확인 테스트 |
+|---|---|---|
+| P3I-R-01 그날 편집기가 열린 채 [다시 열기] | 완료·다시 열기를 누르면 그날 편집기를 먼저 닫고, 다시 받기에 성공했을 때만 새 값으로 편집기를 엶(`load()`가 성공 여부를 돌려줌) | `reopening while the editor for that day is open…`, `reopening does not open the editor when the reload fails` |
+| P3I-R-02 저장 중 떠났다가 같은 기간으로 돌아옴 | 저장 시점의 조회 순번도 기억해, 새로 받은 화면이면 저장 응답을 적용하지 않고(오류 문구도) 고친 내용이 없으면 저장본을 다시 받음 | `a save answer that arrives after leaving and coming back to the same period…` |
+| P3I-R-03 AI 목록이 업무 목록보다 먼저 옴 | 사용자가 고르기 전에는 매번 지금 목록에서 연결 업무를 기본값으로 계산. 직접 고르거나 비우면 그 값을 유지 | `an AI task linked to an item on this day is chosen even when the day list arrives after the AI list` |
+| P3I-R-04 지난 날짜 더 보기 오류가 새 날짜에 표시 | 오류도 요청 날짜를 확인하고, 날짜가 바뀌면 안내 문구를 비움 | `a failed "more" from the previous day does not show its error on the new day` |

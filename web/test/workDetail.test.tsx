@@ -71,3 +71,25 @@ test('reopening opens the editor with the reloaded progress', async () => {
   next = async () => detail(entry({ status: 'doing', progress: 40 }));
   await waitFor(() => expect((screen.getByLabelText('진척도') as HTMLInputElement).value).toBe('40'));
 });
+
+test('reopening while the editor for that day is open starts the editor from the reopened entry', async () => {
+  next = async () => detail(entry({ status: 'done', progress: 100 }));
+  render(<WorkDetail id={1} asOf="2026-12-18" />);
+  fireEvent.click(await screen.findByLabelText('기록 고치기'));
+  expect((screen.getByLabelText('진척도') as HTMLInputElement).disabled).toBe(true); // 완료라 100 고정
+  next = async () => detail(entry({ status: 'doing', progress: 40 }));
+  fireEvent.click(screen.getByText(/다시 열기/));
+  await waitFor(() => expect((screen.getByLabelText('진척도') as HTMLInputElement).value).toBe('40'));
+  expect((screen.getByLabelText('진척도') as HTMLInputElement).disabled).toBe(false);
+});
+
+test('reopening does not open the editor when the reload fails', async () => {
+  next = async () => detail(entry({ status: 'done', progress: 100 }));
+  render(<WorkDetail id={1} asOf="2026-12-18" />);
+  fireEvent.click(await screen.findByText(/다시 열기/));
+  next = async () => {
+    throw new ApiError(500, '서버 오류가 발생했습니다');
+  };
+  expect(await screen.findByText(/서버 오류가 발생했습니다/)).toBeTruthy();
+  expect(screen.queryByLabelText('진척도')).toBeNull();
+});

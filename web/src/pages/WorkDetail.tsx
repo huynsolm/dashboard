@@ -25,10 +25,12 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
           setD(r);
           setMissing(false);
           setLoadErr('');
+          return true;
         })
         .catch((e) => {
           if (e instanceof ApiError && e.status === 404) setMissing(true);
           else setLoadErr(e instanceof Error ? `불러오지 못했습니다: ${e.message}` : '불러오지 못했습니다');
+          return false;
         }),
     [id, asOf],
   );
@@ -41,10 +43,12 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
   if (!d) return loadErr ? <p className="pad error-text">{loadErr}</p> : null;
   const { item, state } = d;
   const act = async (status: 'done' | 'doing') => {
+    // 그날 편집기가 열려 있으면 먼저 닫는다: 예전 값(완료 100%)이 남은 편집기로 다시 덮어쓰지 않게
+    if (editing === asOf) setEditing(null);
     try {
       await put(`/api/work-items/${id}/entries/${asOf}`, { status });
-      await load();
-      if (status === 'doing') setEditing(asOf); // 다시 연 기록을 받은 뒤 편집기를 연다(진척도를 바로 고칠 수 있게)
+      const ok = await load();
+      if (ok && status === 'doing') setEditing(asOf); // 다시 연 기록을 받은 뒤에만 편집기를 연다
     } catch (e) {
       setMsg(e instanceof Error ? e.message : '바꾸지 못했습니다');
     }

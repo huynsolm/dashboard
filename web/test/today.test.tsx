@@ -38,6 +38,9 @@ const ROWS: ReportRow[] = [
 let today: TodayData;
 const calls: string[] = [];
 let reportGate: Promise<void> | null = null;
+let todayGate: Promise<void> | null = null;
+let aiMore: (() => Promise<unknown>) | null = null;
+let aiCursor: string | null = null;
 let aiLinked: number[] = [];
 
 vi.mock('../src/api', async () => {
@@ -47,11 +50,13 @@ vi.mock('../src/api', async () => {
     get: vi.fn(async (path: string) => {
       calls.push(path);
       if (path.startsWith('/api/today')) {
+        if (todayGate) await todayGate;
         const d = new URL(path, 'http://x').searchParams.get('date') ?? '2026-12-18';
         return { ...today, date: d };
       }
+      if (path.startsWith('/api/ai-activity') && path.includes('cursor=') && aiMore) return aiMore();
       if (path.startsWith('/api/ai-activity')) {
-        return { tasks: [{ id: 7, tool: 'codex', toolName: 'Codex', projectName: '서비스1 사이트', status: 'done', title: null, lastAt: '2026-12-18T01:00:00.000Z', workItemIds: aiLinked }], next: null };
+        return { tasks: [{ id: 7, tool: 'codex', toolName: 'Codex', projectName: '서비스1 사이트', status: 'done', title: null, lastAt: '2026-12-18T01:00:00.000Z', workItemIds: aiLinked }], next: aiCursor };
       }
       if (path.startsWith('/api/reports/daily')) {
         if (reportGate) await reportGate;
@@ -75,6 +80,9 @@ const writeText = vi.fn(async () => {});
 beforeEach(() => {
   calls.length = 0;
   reportGate = null;
+  todayGate = null;
+  aiMore = null;
+  aiCursor = null;
   aiLinked = [];
   vi.mocked(put).mockClear();
   writeText.mockClear();
@@ -228,4 +236,36 @@ test('a failed add of an AI line shows the error', async () => {
   fireEvent.change(sel, { target: { value: '1' } });
   fireEvent.click(screen.getByText('기록에 보태기'));
   expect(await screen.findByText('내용이 너무 깁니다')).toBeTruthy();
+});
+
+test('an AI task linked to an item on this day is chosen even when the day list arrives after the AI list', async () => {
+  aiLinked = [1];
+  let open = () => {};
+  todayGate = new Promise<void>((r) => (open = r));
+  navigate('/today?date=2026-12-18', { force: true });
+  render(<Today />);
+  const sel = (await screen.findByLabelText('업무 고르기')) as HTMLSelectElement;
+  expect(sel.value).toBe('');
+  todayGate = null;
+  open();
+  await waitFor(() => expect((screen.getByLabelText('업무 고르기') as HTMLSelectElement).value).toBe('1'));
+  // 사용자가 직접 비우면 다시 고르지 않는다
+  fireEvent.change(screen.getByLabelText('업무 고르기'), { target: { value: '' } });
+  await act(async () => liveLoad?.());
+  expect((screen.getByLabelText('업무 고르기') as HTMLSelectElement).value).toBe('');
+});
+
+test('a failed "more" from the previous day does not show its error on the new day', async () => {
+  aiCursor = '2026-12-18T00:00:00.000Z|7';
+  const { ApiError } = await vi.importActual<typeof import('../src/api')>('../src/api');
+  let fail = (_e: unknown) => {};
+  aiMore = () => new Promise((_r, rej) => (fail = rej));
+  navigate('/today?date=2026-12-18', { force: true });
+  render(<Today />);
+  fireEvent.click(await screen.findByText('더 보기'));
+  aiCursor = null;
+  fireEvent.click(screen.getByLabelText('다음 날'));
+  await waitFor(() => expect(calls).toContain('/api/today?date=2026-12-19'));
+  await act(async () => fail(new ApiError(500, '지난 날짜 오류')));
+  expect(screen.queryByText('지난 날짜 오류')).toBeNull();
 });

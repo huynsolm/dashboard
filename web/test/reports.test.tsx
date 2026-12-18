@@ -25,6 +25,7 @@ let responses: Record<string, ReportData | Error> = {};
 const calls: string[] = [];
 // 응답을 붙잡아 두는 문: hold()로 걸고, 돌려받은 함수로 푼다
 let gate: Promise<void> | null = null;
+let putGate: Promise<void> | null = null; // 저장만 붙잡는 문
 function hold(): () => void {
   let open = () => {};
   gate = new Promise<void>((r) => (open = r));
@@ -62,6 +63,7 @@ vi.mock('../src/api', async () => {
     }),
     put: vi.fn(async () => {
       if (gate) await gate;
+      if (putGate) await putGate;
       return { savedAt: '2026-12-18T08:40:00.000Z' };
     }),
   };
@@ -72,6 +74,7 @@ import { Reports } from '../src/pages/Reports';
 const writeText = vi.fn(async (_text: string) => {});
 beforeEach(() => {
   gate = null;
+  putGate = null;
   responses = {};
   calls.length = 0;
   vi.mocked(put).mockClear();
@@ -357,4 +360,23 @@ test('weekly options from an odd response stay controlled inputs', async () => {
   expect((screen.getByLabelText('토·일 포함') as HTMLInputElement).checked).toBe(false);
   fireEvent.click(screen.getByLabelText('간단히'));
   expect(err.mock.calls.filter((c) => /uncontrolled|controlled/.test(String(c[0])))).toHaveLength(0);
+});
+
+test('a save answer that arrives after leaving and coming back to the same period does not mark the new screen saved', async () => {
+  await edit();
+  let open = () => {};
+  putGate = new Promise<void>((r) => (open = r));
+  fireEvent.click(screen.getByText('저장'));
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(screen.getByLabelText('다음 기간'));
+  await waitFor(() => expect(calls).toContain('/api/reports/daily?start=2026-12-19'));
+  fireEvent.click(screen.getByLabelText('이전 기간'));
+  await waitFor(() => expect(screen.getAllByLabelText('주요 업무')).toHaveLength(2));
+  expect(firstWorkType().value).toBe('팝업 교체');
+  calls.length = 0;
+  putGate = null;
+  open();
+  // 돌아온 화면은 저장 응답으로 바꾸지 않고, 저장본을 다시 받는다
+  await waitFor(() => expect(calls).toContain('/api/reports/daily?start=2026-12-18'));
+  expect(screen.queryByText(/12\/18 17:40 저장됨/)).toBeNull();
 });

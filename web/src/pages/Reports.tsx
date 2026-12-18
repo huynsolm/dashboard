@@ -188,16 +188,22 @@ export function Reports() {
     // 보낸 내용과 기간을 기억해, 응답이 왔을 때 그대로일 때만 "저장됨"으로 한다
     const sentRev = editRev.current;
     const sentPeriod = period;
+    const sentLoad = reqId.current; // 같은 기간에 다시 들어와 새로 받은 화면과 구분
     const body = { options, rows, memo };
     setSaving(true);
     setMsg('');
     try {
       const r = await put<{ savedAt: string }>(`/api/reports/${kind}?start=${start}`, body);
       if (periodRef.current !== sentPeriod) return;
+      if (reqId.current !== sentLoad) {
+        // 떠났다가 돌아온 화면: 저장 응답을 덮어쓰지 않고, 고친 내용이 없으면 저장본을 다시 받는다
+        if (!dirtyRef.current) load(options, false);
+        return;
+      }
       setReport((p) => (p ? { ...p, saved: true, savedAt: r.savedAt, ...body } : p));
       if (editRev.current === sentRev) setDirty(false);
     } catch (e) {
-      if (periodRef.current === sentPeriod) setMsg(e instanceof Error ? e.message : '저장하지 못했습니다');
+      if (periodRef.current === sentPeriod && reqId.current === sentLoad) setMsg(e instanceof Error ? e.message : '저장하지 못했습니다');
     } finally {
       setSaving(false);
     }
