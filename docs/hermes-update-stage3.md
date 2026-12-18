@@ -141,23 +141,38 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
 
 이번에는 DB 구조가 바뀌므로 **DB 백업이 반드시 성공해야** 다음 단계로 간다.
 
+아래 블록은 괄호 안(서브셸)에서 실행하고, 명령마다 실패하면 `중단: <이유>`를 출력하고 그 자리에서 멈춘다. 블록을 나누거나 `||`, `if`로 감싸지 말고 통째로 붙여 실행한다.
+
 ```bash
-cd /root/biny-ai-predeploy && T=$(cat update-3.stamp)
-grep '^IMAGE_TAG=' /opt/biny-ai/.env | tee -a image-history.txt
-cp -p /opt/biny-ai/.env env-before-3-$T && chmod 600 env-before-3-$T && cmp -s /opt/biny-ai/.env env-before-3-$T && stat -c 'env-backup %a %u:%g' env-before-3-$T || echo "env 백업 실패"
-OUT=$(cd /opt/biny-ai && docker compose exec -T biny-ai node server/dist/auth/cli.js backup-now); RC=$?
-echo "exit=$RC"; echo "$OUT"
-NAME=$(printf '%s\n' "$OUT" | sed -n 's#^백업했습니다: /backups/\(before-update-[0-9-]*\.db\)$#\1#p')
-echo "name=$NAME"
-B=/opt/biny-ai/backups/$NAME
-test "$RC" -eq 0 && test -n "$NAME" && test -s "$B" && ls -l "$B" && sha256sum "$B" | tee update-3-backup.txt
+(
+  die() { echo "중단: $1"; exit 1; }
+  set -uo pipefail
+  cd /root/biny-ai-predeploy || die "폴더 이동"
+  T=$(cat update-3.stamp) || die "stamp 읽기"
+  grep '^IMAGE_TAG=' /opt/biny-ai/.env | tee -a image-history.txt || die "IMAGE_TAG 기록"
+  cp -p /opt/biny-ai/.env env-before-3-$T || die ".env 백업"
+  chmod 600 env-before-3-$T || die ".env 백업 권한"
+  cmp -s /opt/biny-ai/.env env-before-3-$T || die ".env 백업이 원본과 다름"
+  stat -c 'env-backup %a %u:%g' env-before-3-$T || die ".env 백업 확인"
+  OUT=$(cd /opt/biny-ai && docker compose exec -T biny-ai node server/dist/auth/cli.js backup-now) || die "backup-now 실패"
+  echo "$OUT"
+  NAME=$(printf '%s\n' "$OUT" | sed -n 's#^백업했습니다: /backups/\(before-update-[0-9-]*\.db\)$#\1#p')
+  echo "name=$NAME"
+  test -n "$NAME" || die "백업 이름을 찾지 못함"
+  B=/opt/biny-ai/backups/$NAME
+  test -f "$B" && test -s "$B" || die "백업 파일 없음 또는 비어 있음"
+  ls -l "$B"
+  sha256sum "$B" > update-3-backup.txt || die "해시 기록"
+  cat update-3-backup.txt
+  echo "백업 블록 완료"
+)
 ```
 
 | 확인 | 기대값 |
 |---|---|
+| 마지막 줄 | `백업 블록 완료` (`중단:`이 나오면 그 줄만 보고하고 멈춘다. 아직 서비스는 바뀌지 않았다) |
 | `image-history.txt`에 추가된 줄 | `IMAGE_TAG=55734a7...` |
-| `.env` 백업 | `env-backup 600 0:0` (`env 백업 실패`가 나오면 멈춘다) |
-| `exit` | `0` |
+| `.env` 백업 | `env-backup 600 0:0` |
 | `backup-now` 출력 | `백업했습니다: /backups/before-update-<시각>.db` 한 줄 |
 | `name` | 비어 있지 않고 `before-update-`로 시작 |
 | `ls -l` | 그 파일 하나, 크기가 0이 아님, 권한 `-rw-------` |
@@ -205,25 +220,31 @@ docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-
 
 다르면 멈춘다. 아직 아무것도 바뀌지 않았으므로 되돌릴 것이 없다.
 
-일치하면 `.env`의 `IMAGE_TAG`만 바꾼다. 바꾸기 **직전**에 `.env`가 2단계의 백업과 아직 같은지 확인하고, 다르면 아무것도 고치지 않는다(승인을 기다리는 사이 다른 설정이 바뀌었을 수 있다). 다른 줄이 바뀌지 않았는지는 내용을 출력하지 않고 확인한다.
+일치하면 `.env`의 `IMAGE_TAG`만 바꾼다. 바꾸기 **직전**에 `.env`가 2단계의 백업과 아직 같은지 확인하고, 다르면 아무것도 고치지 않고 멈춘다(승인을 기다리는 사이 다른 설정이 바뀌었을 수 있다). 다른 줄이 바뀌지 않았는지는 내용을 출력하지 않고 확인한다. 2단계와 같이 서브셸 한 블록을 통째로 실행한다.
 
 ```bash
-NEW=4c5733cbe147a1b95e6eb0bbee61c52ba0fb53ba
-EB=/root/biny-ai-predeploy/env-before-3-$(cat /root/biny-ai-predeploy/update-3.stamp)
-if cmp -s "$EB" /opt/biny-ai/.env; then sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$NEW/" /opt/biny-ai/.env && echo "IMAGE_TAG 바꿈"; else echo "백업 뒤 .env가 바뀜, 고치지 않음"; fi
-grep -c "^IMAGE_TAG=$NEW$" /opt/biny-ai/.env
-cmp -s <(grep -v '^IMAGE_TAG=' /root/biny-ai-predeploy/env-before-3-$(cat /root/biny-ai-predeploy/update-3.stamp)) <(grep -v '^IMAGE_TAG=' /opt/biny-ai/.env) && echo "다른 줄 변화 없음" || echo "IMAGE_TAG 외 변경 있음"
-stat -c '%a %u:%g' /opt/biny-ai/.env
+(
+  die() { echo "중단: $1"; exit 1; }
+  set -uo pipefail
+  NEW=4c5733cbe147a1b95e6eb0bbee61c52ba0fb53ba
+  EB=/root/biny-ai-predeploy/env-before-3-$(cat /root/biny-ai-predeploy/update-3.stamp) || die "stamp 읽기"
+  cmp -s "$EB" /opt/biny-ai/.env || die "백업 뒤 .env가 바뀌었거나 비교 실패, 고치지 않음"
+  echo ".env 바꾸기 시작"
+  sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$NEW/" /opt/biny-ai/.env || die "IMAGE_TAG 변경 실패"
+  test "$(grep -c "^IMAGE_TAG=$NEW$" /opt/biny-ai/.env)" = 1 || die "새 IMAGE_TAG 확인 실패"
+  cmp -s <(grep -v '^IMAGE_TAG=' "$EB") <(grep -v '^IMAGE_TAG=' /opt/biny-ai/.env) || die "IMAGE_TAG 외 변경 있음"
+  test "$(stat -c '%a %u:%g' /opt/biny-ai/.env)" = "600 0:0" || die ".env 권한이 600 0:0이 아님"
+  echo ".env 변경 완료"
+)
 ```
 
 | 확인 | 기대값 |
 |---|---|
-| 첫 줄 | `IMAGE_TAG 바꿈` (`백업 뒤 .env가 바뀜, 고치지 않음`이면 그 문장만 보고하고 멈춘다. `.env`는 그대로다) |
-| `grep -c` | `1` |
-| 비교 | `다른 줄 변화 없음` |
-| `.env` 권한 | `600 0:0` |
+| 마지막 줄 | `.env 변경 완료` |
 
-`IMAGE_TAG 외 변경 있음`이 나오면 멈추고 그 문장만 보고한다(내용은 적지 않는다). 바로 앞에서 백업과 같음을 확인했으므로 이 경우는 `sed`가 다른 줄을 건드린 것이다. 이때에만 `.env`를 백업으로 되돌려 둔다: `cp -p /root/biny-ai-predeploy/env-before-3-$(cat /root/biny-ai-predeploy/update-3.stamp) /opt/biny-ai/.env`.
+멈췄을 때(내용은 적지 않고 `중단:` 줄만 보고한다):
+- `.env 바꾸기 시작`이 나오기 **전**에 멈췄으면 `.env`는 그대로다. 보고하고 기다린다.
+- 그 **뒤**에 멈췄으면 `.env`가 바뀌었을 수 있다. 컨테이너는 아직 다시 만들지 않았으므로 서비스는 이전 버전 그대로다. `.env`를 스스로 되돌리지 말고 보고한 뒤 사용자 지시를 기다린다.
 
 이미 받아 둔 이미지로만 컨테이너를 다시 만든다(다시 받지 않는다). 마이그레이션 006은 이때 적용된다.
 
@@ -265,11 +286,12 @@ LOGS=$(docker logs --tail 200 biny-ai 2>&1)
 for k in error warn migrat fail; do printf '%s %s\n' "$k" "$(printf '%s\n' "$LOGS" | grep -ciE "$k" || true)"; done
 ```
 
-로그 원문은 사용자가 따로 요청할 때만 아래 명령으로 보인다. IPv4·IPv6 주소(콜론이 두 개 이상인 16진수 묶음. 시각도 함께 가려질 수 있다), 주소창의 `?` 뒤(쿼리), `Bearer`·`token`·`cookie`·`password`가 들어간 줄의 값을 가리고, 최대 20줄, 줄마다 200자까지다. 그래도 도메인이나 데이터가 남을 수 있으니 보고 전에 한 번 더 읽고 지운다.
+로그 원문은 사용자가 따로 요청할 때만 아래 명령으로 보인다. 인증·비밀값 관련 낱말(`authorization`, `bearer`, `basic`, `token`, `cookie`, `password`, `secret`, `api-key`, `biny_sid` 등)이 들어간 줄은 **통째로 뺀다**. 남은 줄에서도 같은 낱말 뒤의 값, IPv4·IPv6 주소(콜론이 두 개 이상인 16진수 묶음. 시각도 함께 가려질 수 있다), 주소창의 `?` 뒤(쿼리)를 가린다. 최대 20줄, 줄마다 200자까지다. 그래도 도메인이나 데이터가 남을 수 있으니 보고 전에 한 번 더 읽고 지운다.
 
 ```bash
 docker logs --tail 200 biny-ai 2>&1 | grep -iE 'error|warn|migrat|fail' \
-  | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<IP>/g; s/[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]*/<IP6>/g; s/\?[^ "]*/?<가림>/g; s/((bearer|token|cookie|password|secret)[^ ]*)[ :=]+[^ ,"]+/\1 <가림>/Ig' \
+  | grep -ivE 'authori[sz]ation|bearer|basic|token|cookie|passw|secret|api[_-]?key|biny_sid|session' \
+  | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<IP>/g; s/[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]*/<IP6>/g; s/\?[^ "]*/?<가림>/g; s/((bearer|basic|token|cookie|password|secret|biny_sid)[^ :=,"]*)(["]?[ :=]+["]?)[^ ,"&;}]+/\1\3<가림>/Ig' \
   | cut -c1-200 | tail -n 20
 ```
 
@@ -416,7 +438,8 @@ docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-
   grep -qx "IMAGE_TAG=$OLD" "$EB" || die ".env 백업의 IMAGE_TAG가 이전 버전이 아님"
   cd /opt/biny-ai || die "폴더 이동"
   docker compose down || die "compose down"
-  test -z "$(docker ps -aq --filter name=^biny-ai$)" || die "biny-ai 컨테이너가 아직 있음"
+  LEFT=$(docker ps -aq --filter 'name=^/?biny-ai$') || die "컨테이너 상태 조회 실패"
+  test -z "$LEFT" || die "biny-ai 컨테이너가 아직 있음"
   cp -p "$EB" /opt/biny-ai/.env || die ".env 복구"
   grep -qx "IMAGE_TAG=$OLD" /opt/biny-ai/.env || die ".env 복구 확인"
   docker compose up -d --no-deps --pull never biny-ai || die "compose up"
@@ -454,9 +477,9 @@ A로 해결되지 않을 때만 한다. **업데이트 뒤에 들어온 모든 �
 
 그다음 아래 블록 하나로 확인과 복원을 함께 한다. 백업 경로는 처음에 한 번만 읽고, 확인한 그 경로로 해시 검사와 복원을 한다. A와 같이 괄호 안(서브셸)에서 명령마다 실패하면 `중단: <이유>`를 출력하고 멈추므로, 어느 확인이든 실패하면 그 자리에서 멈추고, 컨테이너를 지우기 전이면 아무것도 바뀌지 않는다. 확인 순서는 다음과 같다.
 
-1. 기록 파일이 정확히 한 줄이고, 그 줄의 해시가 맞다.
-2. 경로가 `backup-now` 이름 규칙(`before-update-YYYYMMDD-HHMMSS.db`)과 맞는 일반 파일이고 비어 있지 않다.
-3. 2단계 기록 파일(`update-2-backup.txt`)의 백업과 같은 파일이 아니다.
+1. 기록 파일이 정확히 한 줄(해시와 경로 두 칸)이고, 그 줄의 해시가 맞다.
+2. 경로가 `backup-now` 이름 규칙(`before-update-YYYYMMDD-HHMMSS.db`, 같은 초에 겹치면 `-2` 같은 번호가 붙음)과 맞는 일반 파일이고 비어 있지 않다.
+3. 2단계 기록 파일(`update-2-backup.txt`)이 있으면 그것을 읽을 수 있고, 그 백업과 같은 파일이 아니다.
 4. 이전 이미지의 Node로 백업 사본을 읽어 무결성 `ok`, 외래 키 오류 `0`, 마이그레이션 버전 `5`다(운영 DB가 아니라 `/backups` 안의 사본만 연다).
 5. 그다음에만 컨테이너를 지우고, 지워졌는지 확인한 뒤 `.env`와 DB를 되돌리고 새로 만든다.
 
@@ -468,13 +491,20 @@ A로 해결되지 않을 때만 한다. **업데이트 뒤에 들어온 모든 �
   IMG=ghcr.io/huynsolm/biny-ai:$OLD
   R=/root/biny-ai-predeploy/update-3-backup.txt
   EB=/root/biny-ai-predeploy/env-before-3-$(cat /root/biny-ai-predeploy/update-3.stamp) || die "stamp 읽기"
-  test "$(wc -l < "$R")" -eq 1 || die "기록 파일이 한 줄이 아님"
-  B=$(awk 'NR==1{print $2}' "$R"); echo "backup=$B"
-  [[ "$B" =~ ^/opt/biny-ai/backups/before-update-[0-9]{8}-[0-9]{6}\.db$ ]] || die "백업 경로 형식"
+  test -f "$R" || die "기록 파일 없음"
+  test "$(awk 'END{print NR}' "$R")" = 1 || die "기록 파일이 한 줄이 아님"
+  test "$(awk '{print NF}' "$R")" = 2 || die "기록 파일 형식(해시 경로)이 아님"
+  B=$(awk 'NR==1{print $2}' "$R") || die "기록 파일 읽기"
+  echo "backup=$B"
+  [[ "$B" =~ ^/opt/biny-ai/backups/before-update-[0-9]{8}-[0-9]{6}(-[0-9]+)?\.db$ ]] || die "백업 경로 형식"
   test -f "$B" && test ! -L "$B" && test -s "$B" || die "백업 파일 상태"
   sha256sum -c "$R" || die "백업 해시"
-  if [ -f /root/biny-ai-predeploy/update-2-backup.txt ]; then
-    test "$B" != "$(awk 'NR==1{print $2}' /root/biny-ai-predeploy/update-2-backup.txt)" || die "2단계 백업과 같은 파일"
+  R2=/root/biny-ai-predeploy/update-2-backup.txt
+  if [ -e "$R2" ]; then
+    B2=$(awk 'NR==1{print $2}' "$R2") || die "2단계 기록 파일 읽기"
+    test -n "$B2" || die "2단계 기록 파일이 비어 있음"
+    test "$B" != "$B2" || die "2단계 백업과 같은 파일"
+    test ! "$B" -ef "$B2" || die "2단계 백업과 같은 파일(링크)"
   fi
   CHECK=$(docker run --rm --network none --user 10001:10001 -v /opt/biny-ai/backups:/backups --entrypoint node "$IMG" -e "const D=require('better-sqlite3');const d=new D('/backups/'+process.argv[1],{readonly:true,fileMustExist:true});console.log(d.pragma('integrity_check',{simple:true}),d.pragma('foreign_key_check').length,d.prepare('select max(version) v from schema_migrations').get().v);d.close()" "$(basename "$B")") || die "백업 사본 검사 실행"
   echo "check=$CHECK"
@@ -484,7 +514,8 @@ A로 해결되지 않을 때만 한다. **업데이트 뒤에 들어온 모든 �
   echo "확인 끝, 복원 시작"
   cd /opt/biny-ai || die "폴더 이동"
   docker compose down || die "compose down"
-  test -z "$(docker ps -aq --filter name=^biny-ai$)" || die "biny-ai 컨테이너가 아직 있음"
+  LEFT=$(docker ps -aq --filter 'name=^/?biny-ai$') || die "컨테이너 상태 조회 실패"
+  test -z "$LEFT" || die "biny-ai 컨테이너가 아직 있음"
   cp -p "$EB" /opt/biny-ai/.env || die ".env 복구"
   grep -qx "IMAGE_TAG=$OLD" /opt/biny-ai/.env || die ".env 복구 확인"
   cp "$B" /opt/biny-ai/data/biny.db || die "DB 복사"
