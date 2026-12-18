@@ -6,7 +6,7 @@ import { Floor } from '../office/Floor';
 import { floorsOf, VIEW_KEY, type CountKey } from '../office/model';
 import { TopBar } from '../office/TopBar';
 import { WaitingBar } from '../office/WaitingBar';
-import { navigate, onInternalClick } from '../router';
+import { navigate, onInternalClick, replaceUrl } from '../router';
 import type { OfficeTask, OfficeTool, Seat } from '../types';
 import { useOffice } from '../useOffice';
 import '../office/office.css';
@@ -91,7 +91,7 @@ export function Office({ night }: { night: boolean }) {
     setPicked(null);
     setFilter(null);
     setDemo(on);
-    history.replaceState(null, '', on ? '/?demo=1' : '/');
+    replaceUrl(on ? '/?demo=1' : '/');
   };
   const toBoard = () => {
     localStorage.setItem(VIEW_KEY, 'board');

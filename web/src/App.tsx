@@ -9,7 +9,10 @@ import { ProjectEdit } from './pages/ProjectEdit';
 import { Settings } from './pages/Settings';
 import { TaskDetail } from './pages/TaskDetail';
 import { Tools } from './pages/Tools';
-import { onInternalClick, usePath } from './router';
+import { Today } from './pages/Today';
+import { WorkDetail } from './pages/WorkDetail';
+import { isDay, kstToday } from './work/dates';
+import { onInternalClick, replaceUrl, useLocation } from './router';
 
 type Theme = 'light' | 'dark' | null;
 
@@ -31,12 +34,26 @@ function useTheme(): [Theme, boolean, () => void] {
 
 const MENU = [
   { href: '/', label: '오피스', icon: '▦' },
+  { href: '/today', label: '오늘', icon: '◷' },
+  { href: '/reports', label: '보고서', icon: '▤' },
   { href: '/tools', label: 'AI & 비용', icon: '◈' },
   { href: '/settings', label: '설정', icon: '⚙' },
 ];
 
+/** 메뉴 강조: 업무 상세(/work)는 "오늘" 아래에 있다 */
+export function MENU_ACTIVE(href: string, path: string): boolean {
+  if (href === '/') return path === '/' || path === '/board' || path.startsWith('/projects') || path.startsWith('/tasks');
+  if (href === '/today') return path.startsWith('/today') || path.startsWith('/work');
+  return path.startsWith(href);
+}
+
 function Page({ path, dark }: { path: string; dark: boolean }) {
   let m: RegExpMatchArray | null;
+  if (path === '/today') return <Today />;
+  if ((m = path.match(/^\/work\/(\d+)$/))) {
+    const asOf = new URLSearchParams(location.search).get('asOf');
+    return <WorkDetail key={m[1]} id={Number(m[1])} asOf={isDay(asOf) ? asOf : kstToday()} />;
+  }
   if (path === '/') return <Office night={dark} />;
   if (path === '/board') return <Home />;
   if (path === '/tools') return <Tools />;
@@ -51,12 +68,12 @@ function Page({ path, dark }: { path: string; dark: boolean }) {
 // 앱을 처음 열 때 / 로 들어왔고 마지막으로 고른 보기가 보드면 한 번만 /board로 바꾼다.
 function restoreView(): void {
   const to = initialView(location.pathname, localStorage.getItem(VIEW_KEY), location.search);
-  if (to) history.replaceState(null, '', to);
+  if (to) replaceUrl(to);
 }
 
 export function App() {
   useState(restoreView);
-  const path = usePath();
+  const { path } = useLocation();
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [theme, dark, toggleTheme] = useTheme();
   useEffect(() => {
@@ -67,7 +84,7 @@ export function App() {
   }, []);
   if (authed === null) return null;
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
-  const active = (href: string) => (href === '/' ? path === '/' || path === '/board' || path.startsWith('/projects') || path.startsWith('/tasks') : path.startsWith(href));
+  const active = (href: string) => MENU_ACTIVE(href, path);
   return (
     <>
       <header className="top">

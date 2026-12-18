@@ -168,6 +168,19 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; d
 .login label { display: flex; flex-direction: column; gap: 0.25rem; }
 .login h1 { font-size: 1.2rem; }
 
+/* 오늘·보고서 */
+.spacer { flex: 1; }
+.pre { white-space: pre-wrap; margin: 0.2rem 0 0; }
+.day-title { font-size: 1.15rem; margin: 0; }
+.total { font-weight: 600; }
+.total.over { color: var(--warn); }
+.work-list { list-style: none; padding: 0; margin: 0; }
+.work-list > li { padding: 0.45rem 0; border-top: 1px solid var(--line); }
+.work-list > li:first-child { border-top: none; }
+.badge.st-done { color: var(--text); font-weight: 600; }
+.entry-editor { margin-top: 0.4rem; }
+meter { width: 8rem; }
+
 @media (max-width: 719px) {
   .content { padding: 0.75rem 0.75rem 5rem; }
   .grid { grid-template-columns: 1fr; }
@@ -177,7 +190,7 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; d
     background: var(--card); border-top: 1px solid var(--line);
     justify-content: space-around; padding: 0.3rem 0 calc(0.3rem + env(safe-area-inset-bottom));
   }
-  .menu a { flex-direction: column; gap: 0; font-size: 0.75rem; padding: 0.25rem 0.5rem; }
+  .menu a { flex-direction: column; gap: 0; font-size: 0.75rem; padding: 0.25rem 0.3rem; }
   .menu .icon { font-size: 1.15rem; }
   .card { padding: 0.75rem; }
 }

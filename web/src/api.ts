@@ -29,6 +29,7 @@ export async function api<T = unknown>(method: string, url: string, body?: unkno
 export const get = <T,>(url: string) => api<T>('GET', url);
 export const post = <T,>(url: string, body?: unknown) => api<T>('POST', url, body ?? {});
 export const patch = <T,>(url: string, body: unknown) => api<T>('PATCH', url, body);
+export const put = <T,>(url: string, body?: unknown) => api<T>('PUT', url, body ?? {});
 export const del = (url: string) => api<void>('DELETE', url);
 
 export function recordOpen(kind: 'project' | 'task', id: number): void {
