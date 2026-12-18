@@ -139,10 +139,10 @@ ls -l /opt/biny-ai/backups | tail -n 3
 | `backup-now` | `백업했습니다: ...db` 한 줄 |
 | `backups` 목록 | 방금 만든 백업 파일이 보이고, 크기가 0이 아님 |
 
-백업 파일 이름(`before-update-<시각>.db` 또는 출력된 이름)을 그대로 기록해 둔다. 되돌릴 때 쓴다.
+방금 만든 `before-update-<시각>.db`의 서버 경로를 기록해 둔다. 되돌릴 때 쓴다.
 
 ```bash
-B=$(ls -t /opt/biny-ai/backups/*.db | head -1); echo "$B" | tee /root/biny-ai-predeploy/update-2-backup.txt
+B=$(ls -t /opt/biny-ai/backups/before-update-*.db | head -1); echo "$B" | tee /root/biny-ai-predeploy/update-2-backup.txt
 ```
 
 백업이 실패하거나 파일 크기가 0이면 멈춘다. 업데이트를 진행하지 않는다.
