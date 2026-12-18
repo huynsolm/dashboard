@@ -40,6 +40,7 @@
 - `set-password`, `setup-totp`는 실행하지 않는다. 이번 업데이트에는 필요 없다.
 - 기기 등록과 기기 토큰 발급은 사용자가 브라우저에서 한다. Hermes는 토큰을 만들거나 보지 않는다.
 - 보고에는 비밀값, 토큰, `.env`의 값(`IMAGE_TAG` 제외)을 넣지 않는다.
+- `.env`는 내용을 화면에 출력하지 않는다. 비교할 때도 같은지 다른지만 본다(`cmp -s`).
 - IP 주소, 포트 목록, 사이트 이름 목록을 그대로 붙이지 않는다. 비교 결과만 보고한다.
 
 **멈춤**
@@ -78,6 +79,9 @@ PC 보고 프로그램 파일 sha256(`docs/agent-checksums.md`와 같다):
 ```bash
 docker ps -a --filter name=^biny-ai$ --format '{{.Names}} {{.Status}}'
 grep '^IMAGE_TAG=' /opt/biny-ai/.env 2>/dev/null || echo "env 없음"
+docker inspect --format '{{.Config.Image}}' biny-ai 2>/dev/null
+docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce 2>/dev/null || echo "이전 이미지 없음"
+docker compose version
 docker inspect --format '{{.State.Health.Status}}' biny-ai 2>/dev/null
 sha256sum /opt/biny-ai/docker-compose.yml /root/biny-ai-predeploy/biny-ai.conf
 curl -fsS http://127.0.0.1:3080/api/health; echo
@@ -91,13 +95,16 @@ du -sh /opt/biny-ai/data /opt/biny-ai/backups
 |---|---|
 | 컨테이너 | `biny-ai Up ... (healthy)` |
 | `IMAGE_TAG` | `IMAGE_TAG=99af329f3f1555ede7ac7a97ac55da22747da1ce` |
+| 실행 중인 이미지 | `ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce` (`.env`와 같아야 함) |
+| 이전 이미지(되돌리기용) | 로컬에 있음, digest에 `sha256:54541364ecb833a3003e3c65f4a13ecb0e4be8fab8a1f3bf21ed1dc5718b0167` 포함 |
+| `docker compose version` | v2.x (값을 보고에 적는다) |
 | health 상태 | `healthy` |
 | sha256 두 개 | 위 표와 같음 |
 | 내부·HTTPS health | 둘 다 `{"ok":true}` |
 | 메모리 | available 400MB 이상 |
 | 디스크 | 여유 1GB 이상, 그리고 `data` 크기의 3배 이상 |
 
-**`IMAGE_TAG`가 `99af329...`가 아니면** 멈추고 그 값을 보고한다.
+**`IMAGE_TAG`나 실행 중인 이미지가 `99af329...`가 아니면**, 또는 둘이 서로 다르면 멈추고 그 값을 보고한다.
 - `f21c8a3...`이면 1.5단계 업데이트가 아직 안 된 서버다. 이 문서를 계속 따르지 않는다.
 - `biny-ai` 컨테이너나 `.env`가 없으면 "1단계 미배포"라고 보고한다.
 
@@ -109,6 +116,7 @@ T=$(date +%Y%m%d-%H%M%S); echo "$T" > update-2.stamp
 ss -tlnp | awk 'NR>1{print $4}' | sort -u > ports-before-2.txt
 ps -eo user,comm,args | grep -Ei 'hermes|openclaw' | grep -v grep | awk '{print $1, $2}' | sort > procs-before-2.txt
 docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort > containers-before-2.txt
+docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-before-2.txt
 while read -r h; do printf '%s %s\n' "$h" "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/")"; done < sites.txt > sites-before-2.txt
 wc -l < sites.txt
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
@@ -128,52 +136,88 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
 ```bash
 cd /root/biny-ai-predeploy && T=$(cat update-2.stamp)
 grep '^IMAGE_TAG=' /opt/biny-ai/.env | tee -a image-history.txt
-cp -p /opt/biny-ai/.env /root/biny-ai-predeploy/env-before-2-$T && chmod 600 /root/biny-ai-predeploy/env-before-2-$T
-cd /opt/biny-ai && docker compose exec -T biny-ai node server/dist/auth/cli.js backup-now
-ls -l /opt/biny-ai/backups | tail -n 3
+cp -p /opt/biny-ai/.env env-before-2-$T && chmod 600 env-before-2-$T
+OUT=$(cd /opt/biny-ai && docker compose exec -T biny-ai node server/dist/auth/cli.js backup-now); RC=$?
+echo "exit=$RC"; echo "$OUT"
+NAME=$(printf '%s\n' "$OUT" | sed -n 's#^백업했습니다: /backups/\(before-update-[0-9-]*\.db\)$#\1#p')
+echo "name=$NAME"
+B=/opt/biny-ai/backups/$NAME
+test "$RC" -eq 0 && test -n "$NAME" && test -s "$B" && ls -l "$B" && sha256sum "$B" | tee update-2-backup.txt
 ```
 
 | 확인 | 기대값 |
 |---|---|
 | `image-history.txt`에 추가된 줄 | `IMAGE_TAG=99af329...` |
-| `backup-now` | `백업했습니다: ...db` 한 줄 |
-| `backups` 목록 | 방금 만든 백업 파일이 보이고, 크기가 0이 아님 |
+| `exit` | `0` |
+| `backup-now` 출력 | `백업했습니다: /backups/before-update-<시각>.db` 한 줄 |
+| `name` | 비어 있지 않고 `before-update-`로 시작 |
+| `ls -l` | 그 파일 하나, 크기가 0이 아님, 권한 `-rw-------` |
+| `sha256sum` | 한 줄이 출력되고 `update-2-backup.txt`에 저장됨 |
 
-방금 만든 `before-update-<시각>.db`의 서버 경로를 기록해 둔다. 되돌릴 때 쓴다.
+최신 파일을 `ls`로 고르지 않는다. `backup-now`가 출력한 그 파일만 쓴다.
+
+백업 사본이 온전한지 읽기 전용으로 검사한다. 운영 DB(`/opt/biny-ai/data/`)는 열지 않는다. 지금 실행 중인 컨테이너(이전 버전)의 Node로 `/backups` 안의 사본만 연다.
 
 ```bash
-B=$(ls -t /opt/biny-ai/backups/before-update-*.db | head -1); echo "$B" | tee /root/biny-ai-predeploy/update-2-backup.txt
+cd /opt/biny-ai && docker compose exec -T biny-ai node -e "const D=require('better-sqlite3');const d=new D('/backups/'+process.argv[1],{readonly:true,fileMustExist:true});console.log('integrity',d.pragma('integrity_check',{simple:true}));console.log('fk',d.pragma('foreign_key_check').length);d.close()" "$NAME"
 ```
 
-백업이 실패하거나 파일 크기가 0이면 멈춘다. 업데이트를 진행하지 않는다.
+| 확인 | 기대값 |
+|---|---|
+| `integrity` | `ok` |
+| `fk` | `0` |
 
-**[멈춤]** 백업 파일 이름과 크기를 보고하고 "진행"을 기다린다.
+위 두 표 중 하나라도 다르면 멈춘다. 업데이트를 진행하지 않는다.
+
+**[멈춤]** 백업 파일 이름, 크기, sha256, 무결성 결과를 보고하고 "진행"을 기다린다.
 
 ## 3. 이미지 바꾸기
+
+먼저 새 이미지를 받기만 하고 digest를 확인한다. 이때는 `.env`도 컨테이너도 바꾸지 않는다.
+
+```bash
+NEW=55734a767165317a02643fda2601153ca82b5b60
+docker pull ghcr.io/huynsolm/biny-ai:$NEW
+docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-ai:$NEW
+```
+
+| 확인 | 기대값 |
+|---|---|
+| RepoDigests | `ghcr.io/huynsolm/biny-ai@sha256:d3e075d550d67f0df7457f886369d7b517fd1c910bd80b1149161d5ec7a6f7c3` 포함 |
+
+다르면 멈춘다. 아직 아무것도 바뀌지 않았으므로 되돌릴 것이 없다.
+
+일치하면 `.env`의 `IMAGE_TAG`만 바꾼다. 다른 줄이 바뀌지 않았는지는 내용을 출력하지 않고 확인한다.
 
 ```bash
 NEW=55734a767165317a02643fda2601153ca82b5b60
 sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$NEW/" /opt/biny-ai/.env
 grep -c "^IMAGE_TAG=$NEW$" /opt/biny-ai/.env
-diff <(grep -v '^IMAGE_TAG=' /root/biny-ai-predeploy/env-before-2-$(cat /root/biny-ai-predeploy/update-2.stamp)) <(grep -v '^IMAGE_TAG=' /opt/biny-ai/.env) && echo "다른 줄 변화 없음"
+cmp -s <(grep -v '^IMAGE_TAG=' /root/biny-ai-predeploy/env-before-2-$(cat /root/biny-ai-predeploy/update-2.stamp)) <(grep -v '^IMAGE_TAG=' /opt/biny-ai/.env) && echo "다른 줄 변화 없음" || echo "IMAGE_TAG 외 변경 있음"
 stat -c '%a %u:%g' /opt/biny-ai/.env
 ```
 
 | 확인 | 기대값 |
 |---|---|
 | `grep -c` | `1` |
-| diff | `다른 줄 변화 없음` |
+| 비교 | `다른 줄 변화 없음` |
 | `.env` 권한 | `600 0:0` |
 
+`IMAGE_TAG 외 변경 있음`이 나오면 멈추고 그 문장만 보고한다(내용은 적지 않는다). 이때 `.env`는 백업으로 되돌려 둔다: `cp -p /root/biny-ai-predeploy/env-before-2-$(cat /root/biny-ai-predeploy/update-2.stamp) /opt/biny-ai/.env`.
+
+이미 받아 둔 이미지로만 컨테이너를 다시 만든다(다시 받지 않는다). 마이그레이션 005는 이때 적용된다.
+
 ```bash
-cd /opt/biny-ai && docker compose pull && docker compose up -d
+cd /opt/biny-ai && docker compose up -d --no-deps --pull never biny-ai
 sleep 20
 curl -fsS http://127.0.0.1:3080/api/health; echo
 docker inspect --format '{{.Config.User}} {{.HostConfig.Memory}} {{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}}' biny-ai
 docker inspect --format '{{index .RepoDigests 0}}' "$(docker inspect --format '{{.Image}}' biny-ai)"
 ss -tlnp | grep ':3080 '
-docker logs --since 2m biny-ai 2>&1 | grep -ciE 'error|migrat' 
+docker logs --since 2m biny-ai 2>&1 | grep -ciE 'error|migrat' || true
 ```
+
+`up`이 `unknown flag: --pull`로 거부되면 아무것도 바뀌지 않은 것이다. 멈추고 `docker compose version` 값과 함께 보고한다.
 
 | 확인 | 기대값 |
 |---|---|
@@ -223,10 +267,12 @@ cd /root/biny-ai-predeploy
 ss -tlnp | awk 'NR>1{print $4}' | sort -u > ports-after-2.txt
 ps -eo user,comm,args | grep -Ei 'hermes|openclaw' | grep -v grep | awk '{print $1, $2}' | sort > procs-after-2.txt
 docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort > containers-after-2.txt
+docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-after-2.txt
 while read -r h; do printf '%s %s\n' "$h" "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/")"; done < sites.txt > sites-after-2.txt
 echo "== ports"; diff ports-before-2.txt ports-after-2.txt
 echo "== procs"; diff procs-before-2.txt procs-after-2.txt
 echo "== containers"; diff containers-before-2.txt containers-after-2.txt
+echo "== containers-detail"; diff containers-detail-before-2.txt containers-detail-after-2.txt
 echo "== sites"; diff sites-before-2.txt sites-after-2.txt
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
 ```
@@ -234,7 +280,10 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
 | 확인 | 기대값 |
 |---|---|
 | ports, procs, containers, sites | 네 개 모두 차이 없음 |
+| containers-detail | 차이 없음: `biny-ai`를 뺀 모든 컨테이너의 ID, 시작 시각, 재시작 횟수, health가 그대로(다시 시작된 컨테이너가 없음) |
 | 메모리 | `biny-ai` 사용량이 256MiB 한도의 절반 이하 |
+
+containers-detail에서 health만 `starting`으로 달라졌으면 30초 뒤 한 번 더 비교한다. ID, 시작 시각, 재시작 횟수가 달라졌으면 보고한다.
 
 sites에 차이가 있으면 그 사이트 하나만 다시 확인한다(일시적인 오류일 수 있다). 계속 다르면 보고한다. 이때는 그 이름을 적어도 된다.
 
@@ -253,14 +302,14 @@ sites에 차이가 있으면 그 사이트 하나만 다시 확인한다(일시�
 ```
 [BINY AI 2단계 업데이트 보고]
 - 결과: 성공 / 실패(멈춘 단계: N)
-- 이미지: 99af329 → 55734a7 (digest 일치: 예/아니오)
+- 이미지: 99af329 → 55734a7 (실행 전 digest 일치: 예/아니오, 실행 후 digest 일치: 예/아니오)
 - 컨테이너: 10001:10001, 256MB, healthy, read-only, 127.0.0.1:3080만
 - 마이그레이션: 시작 로그에 오류 없음
 - HTTPS: health ok, /api/me·/api/office·/api/devices 401, /api/agent/ping 토큰 없음·가짜 토큰 401, / no-cache
 - 보고 프로그램 파일 해시: 3개 모두 일치 / 불일치(파일 이름)
-- 기존 서비스: ports / procs / containers / sites 모두 차이 없음(사이트 N개)
+- 기존 서비스: ports / procs / containers / containers-detail / sites 모두 차이 없음(사이트 N개, 재시작된 컨테이너 0개)
 - biny-ai 메모리: 업데이트 전 XX MiB → 후 XX MiB
-- 되돌리기 준비: image-history.txt 기록, env-before-2-<시각>, DB 백업 파일 이름과 크기
+- 되돌리기 준비: image-history.txt 기록, env-before-2-<시각>, DB 백업 파일 이름·크기·sha256, 무결성 ok·fk 0
 - 특이사항: (없으면 "없음")
 ```
 
@@ -274,7 +323,8 @@ sites에 차이가 있으면 그 사이트 하나만 다시 확인한다(일시�
 cd /opt/biny-ai && docker compose down
 cp -p /root/biny-ai-predeploy/env-before-2-$(cat /root/biny-ai-predeploy/update-2.stamp) /opt/biny-ai/.env
 grep '^IMAGE_TAG=' /opt/biny-ai/.env
-docker compose up -d
+docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce || docker pull ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce
+docker compose up -d --no-deps --pull never biny-ai
 sleep 20
 docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' biny-ai
 curl -fsS http://127.0.0.1:3080/api/health; echo
@@ -286,7 +336,12 @@ curl -fsS http://127.0.0.1:3080/api/health; echo
 | inspect | `...:99af329... healthy` |
 | health | `{"ok":true}` |
 
-되돌린 뒤에는 PC의 보고 프로그램이 서버에 연결하지 못해 대기열에 쌓는다. PC에는 손대지 않아도 된다. 다시 업데이트하면 쌓인 것을 보낸다.
+이전 버전에도 이벤트 수집 API(`POST /api/events`)가 있으므로, 이미 설치된 PC는 되돌린 뒤에도 이벤트를 계속 보낼 수 있다. 다만 2단계에서 더한 기능은 쓸 수 없다.
+- 이벤트에 보낸 기기가 기록되지 않는다.
+- 새 PC 설치(`/agent/*`), 연결 확인(`/api/agent/ping`), 설정 화면의 기기별 최근 이벤트가 동작하지 않는다.
+- 이전 버전이 모르는 이벤트(예: Claude 작업 중단)는 반영되지 않거나 버려질 수 있다.
+
+되돌린 상태가 길어지면 사용자가 각 PC에서 자동 수집을 잠시 멈추고(`--uninstall-hooks`), 다시 업데이트한 뒤 `docs/stage2-field-check.md`로 다시 확인한다. Hermes는 PC에 손대지 않는다.
 
 ### B. DB까지 되돌리기 (사용자가 따로 요청할 때만)
 
@@ -295,5 +350,13 @@ A로 해결되지 않을 때만 한다. **업데이트 뒤에 들어온 모든 �
 ```bash
 cat /root/biny-ai-predeploy/update-2-backup.txt
 ```
+
+파일이 백업 때와 같은지 먼저 확인한다(`sha256sum -c`는 파일에 적힌 경로를 확인한다).
+
+```bash
+sha256sum -c /root/biny-ai-predeploy/update-2-backup.txt
+```
+
+기대값: `...: OK`. 다르면 멈춘다.
 
 순서: 컨테이너 `down` → `.env`를 이전 버전으로(A와 같음) → 백업 파일로 DB 덮어쓰기(`-wal`, `-shm` 삭제, 소유자 `10001:10001`, 권한 `600`) → `up -d` → healthy와 로그인 확인.
