@@ -99,7 +99,7 @@ du -sh /opt/biny-ai/data /opt/biny-ai/backups
 | `IMAGE_TAG` | `IMAGE_TAG=99af329f3f1555ede7ac7a97ac55da22747da1ce` |
 | 실행 중인 이미지 | `ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce` (`.env`와 같아야 함) |
 | 이전 이미지(되돌리기용) | 로컬에 있음, digest에 `sha256:54541364ecb833a3003e3c65f4a13ecb0e4be8fab8a1f3bf21ed1dc5718b0167` 포함 |
-| `docker compose version` | v2.x (값을 보고에 적는다) |
+| `docker compose version` | v2 이상(v2.x, v5.x 등). 값을 보고에 적는다. 실제로 필요한 것은 아래 `--pull` 지원이다 |
 | `--pull` 지원 | `pull-flag ok` (`pull-flag 없음`이면 멈춘다. 3단계에서 `up --pull never`를 쓴다) |
 | health 상태 | `healthy` |
 | sha256 두 개 | 위 표와 같음 |
