@@ -180,6 +180,17 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; d
 .badge.st-done { color: var(--text); font-weight: 600; }
 .entry-editor { margin-top: 0.4rem; }
 meter { width: 8rem; }
+.report-options { display: inline-flex; gap: 0.6rem; flex-wrap: wrap; font-size: 0.9rem; }
+.report-table-wrap { overflow-x: auto; }
+.report-table { border-collapse: collapse; font-size: 0.85rem; min-width: 72rem; }
+.report-table th { text-align: left; font-weight: 600; padding: 0.3rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.report-table td { padding: 0.2rem; vertical-align: top; border-bottom: 1px solid var(--line); }
+.report-table input, .report-table textarea { width: 100%; min-width: 5rem; font: inherit; }
+.report-table textarea { min-width: 16rem; }
+.report-table input[type='number'] { min-width: 4rem; }
+.row-actions { white-space: nowrap; }
+.report-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0; }
+.over { outline: 2px solid var(--danger); }
 
 @media (max-width: 719px) {
   .content { padding: 0.75rem 0.75rem 5rem; }

@@ -11,6 +11,7 @@ import { TaskDetail } from './pages/TaskDetail';
 import { Tools } from './pages/Tools';
 import { Today } from './pages/Today';
 import { WorkDetail } from './pages/WorkDetail';
+import { Reports } from './pages/Reports';
 import { isDay, kstToday } from './work/dates';
 import { onInternalClick, replaceUrl, useLocation } from './router';
 
@@ -50,6 +51,7 @@ export function MENU_ACTIVE(href: string, path: string): boolean {
 function Page({ path, dark }: { path: string; dark: boolean }) {
   let m: RegExpMatchArray | null;
   if (path === '/today') return <Today />;
+  if (path === '/reports') return <Reports />;
   if ((m = path.match(/^\/work\/(\d+)$/))) {
     const asOf = new URLSearchParams(location.search).get('asOf');
     return <WorkDetail key={m[1]} id={Number(m[1])} asOf={isDay(asOf) ? asOf : kstToday()} />;
