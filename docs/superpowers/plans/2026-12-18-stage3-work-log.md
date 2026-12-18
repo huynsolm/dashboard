@@ -392,6 +392,7 @@ test('tags longer than 50 chars or more than 10 tags are 400; url must be http(s
   export function reportRowsSchema(kind: 'daily' | 'weekly'): z.ZodType<ReportRow[]>; // ≤200줄, hours ≤24 또는 ≤168
   export function optionsSchema(kind: 'daily' | 'weekly'): z.ZodType<ReportOptions>;   // 일일 {} strict, 주간 strict
   export function headLine(done: boolean, tags: string[], workType: string, summary: string): string;
+  export function reportEnd(kind: 'daily' | 'weekly', start: string, options: ReportOptions): string;
   export function dailyRows(db: Database, date: string): ReportRow[];
   export function weeklyRows(db: Database, monday: string, opts: { detail: 'full' | 'brief'; weekend: boolean }): { rows: ReportRow[]; weekendExcluded: { count: number; hours: number } | null };
   ```
@@ -458,7 +459,7 @@ test('a corrupted saved report is 400 and is not overwritten', async () => {
   - 저장본이 있고 `draft`가 없으면 저장된 `rows`·`options`를 그대로 돌려준다. 이때 질의의 `detail`·`weekend`는 무시하고 응답 `options`가 저장 당시 값이다. 화면에서 옵션을 바꾸면 `draft=1`로 새 초안을 받는다.
   - 저장본 `weekendExcluded`: 주간이고 `options.weekend === false`면 **지금 DB 기준**으로 계산해 돌려준다(안내 문구는 "현재 기록 기준"). 그 밖에는 `null`.
   - 읽을 때도 `JSON.parse` + `reportRowsSchema`·`optionsSchema`로 검사해, 틀리면 400 `저장된 보고서를 읽을 수 없습니다`. 손상된 저장본을 자동으로 덮어쓰지 않는다. 덮어쓰기는 사용자가 저장할 때만.
-  - `PUT`의 `period_end`는 서버가 정한다: `daily` → `start`, `weekly` → `addDays(start, options.weekend ? 6 : 4)`. 같은 `(kind, start)`는 덮어쓴다.
+  - `PUT`의 `period_end`는 서버가 정한다: `reportEnd(kind, start, options)`(`report.ts`에 export, Task 5 복원 검사도 같은 함수를 쓴다) — `daily` → `start`, `weekly` → `addDays(start, options.weekend ? 6 : 4)`. 같은 `(kind, start)`는 덮어쓴다.
 - [ ] **Step 5: 통과 확인** — Run: `npm -w server test` / Expected: PASS
 - [ ] **Step 6: 커밋** — `feat(work): daily and weekly report rows and snapshots`
 
@@ -490,6 +491,7 @@ test.each([
   ['work_entries.date 2026-02-30'], ['work_entries.hours 1.234'], ['work_entries.progress 1.5'], ['work_entries done progress 90'],
   ['work_items due_date before start_date'], ['work_items.start_date 2026-13-01'], ['reports weekly period_start on Tuesday'],
   ['reports memo 5001 chars'], ['work_item_tags 11 tags on one item'],
+  ['reports weekly weekend true but period_end Friday'], ['reports weekly weekend false but period_end Sunday'],
 ])('bad work data in a backup is 400 and the DB stays as it was: %s', async () => {
   // 백업 JSON 해당 값만 바꿔 import → 400; 기존 행 수·내용 그대로
 });
@@ -526,15 +528,15 @@ test('status is reloaded after a backup download so the size notice updates', as
 
 - [ ] **Step 2: 실패 확인** — Run: `npm -w server test -- backup && npm -w web test -- settingsBackup` / Expected: FAIL
 - [ ] **Step 3: 구현**
-  - 복원 순서:
-    1. 받은 객체의 `version`과 `data`가 객체인지 본다(`BackupSchema` 전에, 원래 키로).
-    2. `version === 1`: 기존 13개 표 키 필수, `WORK_TABLES` 키가 하나라도 있으면 거부.
-    3. `version === 1`이면 새 표 6개를 빈 배열로 채운다.
-    4. `version === 2`: 19개 표 키 모두 필수. 그 밖의 버전은 거부.
-    5. 공통 검사(`checkRow` + 아래) → 기존처럼 지우고 넣기 → `refreshActivity(db)`(전부) → `foreign_key_check`. 어느 단계든 실패하면 트랜잭션을 되돌려 기존 DB를 그대로 둔다.
-    6. 응답에 `restoredVersion: 1 | 2`.
+  - 복원 순서(모두 `BackupSchema` 전에, 받은 원래 키로):
+    1. 최상위 값이 배열·null이 아닌 객체인지.
+    2. `version`이 숫자 `1` 또는 `2`인지. 원래 값을 `restoredVersion`에 둔다.
+    3. `data`가 배열·null이 아닌 객체인지.
+    4. `version === 1`: 기존 13개 표 키 필수, `WORK_TABLES` 키가 하나라도 있으면 거부, 그 뒤 새 표 6개를 빈 배열로 채우고 내부 검사용 `version`을 2로 바꾼다. `version === 2`: 19개 표 키 모두 필수.
+    5. 정규화된 구조를 `BackupSchema`(version 2) + 공통 검사(`checkRow` + 아래)로 본다 → 기존처럼 지우고 넣기 → 같은 트랜잭션 안에서 `refreshActivity(db)`(전부) → `foreign_key_check`. 어느 단계든 실패하면 되돌려 기존 DB를 그대로 둔다(SQL CHECK 실패도 기존 `applyRows`처럼 400).
+    6. 응답에 `restoredVersion`.
   - 공통 검사: 업무 표 5개는 `WorkRowSchemas`(Task 3)로, 업무당 태그 10개 이하. `URL_COLUMNS.work_items = [{ col: 'url', nullable: true }]`.
-  - `reports`: 날짜·기간 규칙(일일 end = start, 주간 월요일·end +4/+6일), 메모 5,000자, `JSON.parse` 후 `reportRowsSchema(kind)`·`optionsSchema(kind)`.
+  - `reports`: 메모 5,000자, `JSON.parse` 후 `reportRowsSchema(kind)`·`optionsSchema(kind)`, 그리고 `period_end === reportEnd(kind, period_start, options)`(틀리면 400 `보고서 기간과 옵션이 일치하지 않습니다`). 주간 시작 월요일은 `KstDaySchema` + `weekdayOf === 1`.
   - 내보내기: `JSON.stringify` 결과를 직접 보내고(`content-type: application/json`), 바이트 수를 `backup.last_export_bytes`에 저장.
   - Settings 백업 칸: `lastExportBytes > importLimitBytes`이면 "마지막 백업 파일(X MB)은 웹에서 다시 불러올 수 없습니다. 서버 DB 백업으로 복구하세요" 표시. 다운로드 링크는 그대로 두고, 누른 뒤 2초 후와 창이 다시 포커스될 때 상태를 다시 읽는다.
   - 예전 백업 확인(설계 9절): 화면이 불러오기 **전** 파일을 읽어 `version === 1`이면 "예전 백업이라 업무 기록·보고서가 모두 비워집니다" 확인 창을 띄우고, 취소하면 요청을 보내지 않는다.
@@ -604,7 +606,7 @@ test('jsonBytes counts UTF-8', () => expect(jsonBytes('가')).toBe(5)); // "가"
 
 **Files:**
 - Create: `web/src/pages/Today.tsx`, `web/src/pages/WorkForm.tsx`, `web/src/pages/WorkDetail.tsx`
-- Modify: `web/src/App.tsx`(MENU에 `{ href: '/today', label: '오늘', icon: '◷' }`, `{ href: '/reports', label: '보고서', icon: '▤' }`를 `오피스` 다음에; 경로 `/today`, `/reports`, `/work/:id`; `active('/today')`는 `/work`로 시작해도 참), `web/src/router.ts`, `web/src/api.ts`(`put`), `web/src/theme.css`(필요한 클래스만, 390px 폭에서 메뉴 5개가 한 줄 또는 깔끔한 두 줄)
+- Modify: `web/src/App.tsx`(MENU에 `{ href: '/today', label: '오늘', icon: '◷' }`, `{ href: '/reports', label: '보고서', icon: '▤' }`를 `오피스` 다음에; 경로 `/today`, `/reports`, `/work/:id`; `active('/today')`는 `/work`로 시작해도 참; 54줄 `history.replaceState`를 `replaceUrl`로), `web/src/pages/Office.tsx`(94줄 `history.replaceState`를 `replaceUrl`로), `web/src/router.ts`, `web/src/api.ts`(`put`), `web/src/theme.css`(필요한 클래스만, 390px 폭에서 메뉴 5개가 한 줄 또는 깔끔한 두 줄)
 - Test: `web/test/router.test.ts`(새)
 - Test: `web/test/today.test.tsx`, `web/test/workForm.test.tsx`
 
@@ -616,6 +618,8 @@ test('jsonBytes counts UTF-8', () => expect(jsonBytes('가')).toBe(5)); // "가"
   - `router.ts`:
     - `usePath(): string`는 그대로(경로만), 새 `useLocation(): { path: string; search: URLSearchParams }`는 경로와 검색 문자열이 바뀔 때 모두 다시 그린다.
     - `navigate(to: string, opts?: { force?: boolean; replace?: boolean }): boolean` — 이동 막기(Task 8 `setLeaveGuard`)가 거부하면 `false`, 이동했으면 `true`. `onInternalClick`은 `true`일 때만 `scrollTo(0, 0)`.
+    - `replaceUrl(to: string): void` — 지금 기록의 순번을 유지한 채 주소만 바꾼다(가드 없음, 구독자에게 알림 없음 — 기존 `replaceState(null, …)`와 같은 동작).
+    - `setLeaveGuard(fn: (() => boolean) | null): void`
 
 - [ ] **Step 1: 실패하는 테스트** (기존 `settingsDevices.test.tsx`처럼 `vi.mock('../src/api')`)
 
@@ -653,14 +657,20 @@ test('useLocation updates when only the search string changes', () => {});  // n
 test('navigate returns false and keeps the URL when the guard refuses', () => {}); // setLeaveGuard(() => false) → false, location 그대로
 test('force skips the guard', () => {});                                       // navigate(x, { force: true }) → true
 test('a blocked internal click does not scroll', () => {});                     // scrollTo 호출 0번
-test('back navigation is undone when the guard refuses', () => {});             // 가드 거부 + popstate → 이전 주소로 pushState 되돌림, 화면 상태 그대로
+test('back refused keeps the forward history', () => {});      // 기록 A→B→C, C에서 뒤로(B), B에서 가드 거부로 뒤로 → 다시 B, 이어서 앞으로 가면 C
+test('forward refused keeps the back history', () => {});      // A→B, 뒤로(A), A에서 가드 거부로 앞으로 → 다시 A, 이어서 뒤로 갈 기록 그대로
+test('a refused move asks once and does not notify subscribers', () => {}); // 거부 → confirm 1번, 되돌리는 popstate에는 confirm 없음, usePath 구독자 호출 0번
+test('replaceUrl keeps the entry index', () => {});            // replaceUrl 뒤 뒤로 가기 거부도 같은 자리로 돌아옴
 ```
 (위 `{}`는 주석의 단언으로 채운다.)
 
 - [ ] **Step 2: 실패 확인** — Run: `npm -w web test -- today workForm router` / Expected: FAIL
 - [ ] **Step 3: 구현** — 화면 구성은 설계 6.2~6.5. 날짜는 `?date=`(없으면 오늘 KST), [◀][▶][오늘]. 업무 찾기는 "오늘" 화면 위쪽 펼침 영역(설계 6.5). 기존 테마 클래스(`btn`, `pad`, `row`)를 쓴다.
   - 실시간 갱신은 목록 데이터만 바꾼다. 열린 폼·입력 중인 기록은 각자의 컴포넌트 상태에 두고, 목록을 다시 받아도 `key`가 바뀌지 않게 한다(업무 id·날짜를 key로).
-  - `router.ts`: 이동 막기는 `setLeaveGuard`(Task 8에서 쓰지만 여기서 만든다). `popstate`에서 가드가 거부하면 직전 URL로 `pushState`해 되돌리고 화면 상태를 건드리지 않는다. 직전 URL은 라우터가 기억한다.
+  - `router.ts` 구조(이동 막기는 Task 8에서 쓰지만 여기서 만든다):
+    - `popstate` 리스너는 모듈에 **하나만** 둔다. `usePath`·`useLocation`은 각자 `popstate`를 듣지 않고 라우터의 구독자 `Set`에 등록한다. 그래서 가드가 먼저 판단하고, 거부하면 구독자에게 알리지 않아 화면(편집 중인 보고서)이 내려가지 않는다.
+    - 모든 기록에 순번을 둔다: `history.state = { idx }`. `navigate`는 `idx + 1`로 `pushState`(replace면 같은 `idx`), 처음 열 때 `state`가 없으면 `replaceState({ idx: 0 })`.
+    - `popstate`에서 `delta = 이전 idx - 새 idx`. 가드가 거부하면 `history.go(delta)`로 원래 기록에 돌아가고(앞·뒤 기록 모두 보존), 이 되돌림으로 생기는 `popstate` 한 번은 가드·구독자 없이 넘긴다. `state`가 없는 기록(밖에서 들어옴)은 가드 없이 통과.
   - 업무 상세 링크는 보고 있는 날짜를 붙인다: `/work/3?asOf=2026-12-14`.
 - [ ] **Step 4: 통과 확인** — Run: `npm -w web test` / Expected: PASS
 - [ ] **Step 5: 커밋** — `feat(web): today, work form and work detail pages`
@@ -735,9 +745,12 @@ test.each([
   ['GET /api/work-items'],                                 // 50건, next 있음
   ['GET /api/work-items?cursor=<첫 쪽 next>'],
   ['GET /api/work-items?status=doing&tag=고객A'],
+  ['GET /api/work-items?status=done&tag=<가장 오래된 업무에만 붙은 태그>'], // 맞는 업무가 끝에 몰림 → 후보 전체 검사
+  ['GET /api/work-items?tag=<없는 태그>'],                                // 0건
   ['PUT /api/reports/weekly?start=<월> (200줄)'],
 ])('%s stays under 200ms at the largest of 5 runs', async () => {});
 ```
+실패 메시지에는 5개 측정값과 해당 SQL의 `EXPLAIN QUERY PLAN`을 넣는다. 공유 CI에서만 실패하면 같은 조건의 전용 환경(서버와 같은 256MiB 컨테이너, Step 3)에서 다시 재고 그 결과로 판단한다.
 
 - [ ] **Step 2: 실행** — Run: `npm -w server test -- work-perf` / Expected: PASS(넘으면 인덱스·쿼리를 고치고 Ruling을 남긴다)
 - [ ] **Step 3: `scripts/work-memory-check.sh`** — `import-memory-check.sh`와 같은 조건(256MiB, 스왑 없음, 힙 160MB, UID 10001, read-only)의 컨테이너에 같은 데이터를 넣고 Step 1의 요청을 100번 반복, 서버 프로세스 최대 RSS ≤ 224MiB면 성공. 로컬 Docker가 없으면 실행은 사용자 확인 항목으로 넘긴다(문서에 명령 적기).
