@@ -41,6 +41,7 @@
 - 기기 등록과 기기 토큰 발급은 사용자가 브라우저에서 한다. Hermes는 토큰을 만들거나 보지 않는다.
 - 보고에는 비밀값, 토큰, `.env`의 값(`IMAGE_TAG` 제외)을 넣지 않는다.
 - `.env`는 내용을 화면에 출력하지 않는다. 비교할 때도 같은지 다른지만 본다(`cmp -s`).
+- 포트·컨테이너·사이트 비교와 로그도 원문을 출력하지 않는다. 같음/다름, 개수, 이름만 본다. 로그 원문은 사용자가 요청할 때만 IP를 가려서 보인다.
 - IP 주소, 포트 목록, 사이트 이름 목록을 그대로 붙이지 않는다. 비교 결과만 보고한다.
 
 **멈춤**
@@ -82,6 +83,7 @@ grep '^IMAGE_TAG=' /opt/biny-ai/.env 2>/dev/null || echo "env 없음"
 docker inspect --format '{{.Config.Image}}' biny-ai 2>/dev/null
 docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce 2>/dev/null || echo "이전 이미지 없음"
 docker compose version
+docker compose up --help | grep -q -- '--pull' && echo "pull-flag ok" || echo "pull-flag 없음"
 docker inspect --format '{{.State.Health.Status}}' biny-ai 2>/dev/null
 sha256sum /opt/biny-ai/docker-compose.yml /root/biny-ai-predeploy/biny-ai.conf
 curl -fsS http://127.0.0.1:3080/api/health; echo
@@ -98,6 +100,7 @@ du -sh /opt/biny-ai/data /opt/biny-ai/backups
 | 실행 중인 이미지 | `ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce` (`.env`와 같아야 함) |
 | 이전 이미지(되돌리기용) | 로컬에 있음, digest에 `sha256:54541364ecb833a3003e3c65f4a13ecb0e4be8fab8a1f3bf21ed1dc5718b0167` 포함 |
 | `docker compose version` | v2.x (값을 보고에 적는다) |
+| `--pull` 지원 | `pull-flag ok` (`pull-flag 없음`이면 멈춘다. 3단계에서 `up --pull never`를 쓴다) |
 | health 상태 | `healthy` |
 | sha256 두 개 | 위 표와 같음 |
 | 내부·HTTPS health | 둘 다 `{"ok":true}` |
@@ -158,14 +161,22 @@ test "$RC" -eq 0 && test -n "$NAME" && test -s "$B" && ls -l "$B" && sha256sum "
 
 백업 사본이 온전한지 읽기 전용으로 검사한다. 운영 DB(`/opt/biny-ai/data/`)는 열지 않는다. 지금 실행 중인 컨테이너(이전 버전)의 Node로 `/backups` 안의 사본만 연다.
 
+이 블록은 앞 블록과 다른 셸에서 실행해도 되도록 기록 파일에서 파일 이름을 다시 읽는다.
+
 ```bash
+sha256sum -c /root/biny-ai-predeploy/update-2-backup.txt
+NAME=$(basename "$(awk 'NR==1{print $2}' /root/biny-ai-predeploy/update-2-backup.txt)"); echo "name=$NAME"
 cd /opt/biny-ai && docker compose exec -T biny-ai node -e "const D=require('better-sqlite3');const d=new D('/backups/'+process.argv[1],{readonly:true,fileMustExist:true});console.log('integrity',d.pragma('integrity_check',{simple:true}));console.log('fk',d.pragma('foreign_key_check').length);d.close()" "$NAME"
 ```
 
 | 확인 | 기대값 |
 |---|---|
+| `sha256sum -c` | `...before-update-<시각>.db: OK` |
+| `name` | 2단계 첫 블록의 `name`과 같음 |
 | `integrity` | `ok` |
 | `fk` | `0` |
+
+검사하면서 `backups` 폴더에 같은 이름의 빈 `-wal`, `-shm` 파일이 생길 수 있다. 백업 본체(`.db`)와 되돌리기에는 영향이 없으므로 그대로 둔다.
 
 위 두 표 중 하나라도 다르면 멈춘다. 업데이트를 진행하지 않는다.
 
@@ -208,30 +219,64 @@ stat -c '%a %u:%g' /opt/biny-ai/.env
 이미 받아 둔 이미지로만 컨테이너를 다시 만든다(다시 받지 않는다). 마이그레이션 005는 이때 적용된다.
 
 ```bash
-cd /opt/biny-ai && docker compose up -d --no-deps --pull never biny-ai
-sleep 20
-curl -fsS http://127.0.0.1:3080/api/health; echo
-docker inspect --format '{{.Config.User}} {{.HostConfig.Memory}} {{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}}' biny-ai
-docker inspect --format '{{index .RepoDigests 0}}' "$(docker inspect --format '{{.Image}}' biny-ai)"
-ss -tlnp | grep ':3080 '
-docker logs --since 2m biny-ai 2>&1 | grep -ciE 'error|migrat' || true
+cd /opt/biny-ai && docker compose up -d --no-deps --pull never biny-ai; echo "up-exit=$?"
 ```
 
-`up`이 `unknown flag: --pull`로 거부되면 아무것도 바뀌지 않은 것이다. 멈추고 `docker compose version` 값과 함께 보고한다.
+**`up-exit`가 `0`이 아니면** 아래 확인 블록으로 가지 않는다. "3-1. `up` 실패 시"로 간다.
+
+`up-exit=0`이면 20초 기다린 뒤 확인한다.
+
+```bash
+sleep 20
+curl -fsS http://127.0.0.1:3080/api/health; echo
+docker inspect --format '{{.Config.Image}}' biny-ai
+docker inspect --format '{{.Config.User}} {{.HostConfig.Memory}} {{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}}' biny-ai
+docker inspect --format '{{join .RepoDigests " "}}' "$(docker inspect --format '{{.Image}}' biny-ai)"
+L=$(ss -tln | awk '$4 ~ /:3080$/ {print $4}' | sort -u); [ "$L" = "127.0.0.1:3080" ] && echo "3080 내부 전용 정상" || echo "3080 바인딩 비정상"
+if LOGS=$(docker logs --since 2m biny-ai 2>&1); then echo "log-errors=$(printf '%s\n' "$LOGS" | grep -ciE 'error|migrat' || true)"; else echo "로그 조회 실패"; fi
+```
 
 | 확인 | 기대값 |
 |---|---|
 | health | `{"ok":true}` |
+| 실행 이미지 | `ghcr.io/huynsolm/biny-ai:55734a767165317a02643fda2601153ca82b5b60` |
 | inspect | `10001:10001 268435456 healthy true` |
-| RepoDigests | `ghcr.io/huynsolm/biny-ai@sha256:d3e075d550d67f0df7457f886369d7b517fd1c910bd80b1149161d5ec7a6f7c3` |
-| 3080 | `127.0.0.1:3080`로만 열림(`0.0.0.0:3080` 아님) |
-| 로그의 error·migrat 줄 수 | `0` (0이 아니면 그 줄만 보고한다. 토큰이 섞여 있으면 가린다) |
+| RepoDigests | `ghcr.io/huynsolm/biny-ai@sha256:d3e075d550d67f0df7457f886369d7b517fd1c910bd80b1149161d5ec7a6f7c3` 포함 |
+| 3080 | `3080 내부 전용 정상` |
+| 로그 | `log-errors=0` (`로그 조회 실패`면 검증 실패로 보고하고 멈춘다. 0이 아니면 개수만 보고한다) |
 
-`healthy`가 아니면 20초 더 기다려 한 번 더 확인한다. 그래도 아니면 아래를 보고하고 멈춘다. 스스로 되돌리지 않는다.
+`healthy`가 아니면 20초 더 기다려 한 번 더 확인한다. 그래도 아니면 아래 요약을 보고하고 멈춘다. 스스로 되돌리지 않는다. 이 명령은 IP를 가리고, 오류·경고 줄만 최대 20줄, 줄마다 200자까지 보인다.
 
 ```bash
-docker logs --tail 50 biny-ai
+docker logs --tail 200 biny-ai 2>&1 | grep -iE 'error|warn|migrat|fail' | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<IP>/g' | cut -c1-200 | tail -n 20
 ```
+
+### 3-1. `up` 실패 시 (`up-exit`가 0이 아닐 때)
+
+`.env`는 이미 새 버전으로 바뀐 상태다. 먼저 컨테이너 상태만 읽는다. 아무것도 바꾸지 않는다.
+
+```bash
+docker inspect --format '{{.Config.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' biny-ai 2>/dev/null || echo "biny-ai 컨테이너 없음"
+curl -fsS -m 5 http://127.0.0.1:3080/api/health; echo
+```
+
+| 상태 | 처리 |
+|---|---|
+| `...:99af329... running healthy`이고 health가 `{"ok":true}` (이전 컨테이너가 그대로 정상) | `.env`만 백업으로 되돌린다(아래 명령). 컨테이너는 건드리지 않는다. "업데이트 안 됨, 이전 버전 정상, `.env` 복구함"으로 보고한다. |
+| `biny-ai 컨테이너 없음`, 또는 `running`이 아님 | 서비스가 멈춘 상태다. `.env`도 컨테이너도 건드리지 않고 상태를 보고한 뒤 사용자 지시를 기다린다. |
+| `...:55734a7...`인데 `healthy`가 아님 | 새 버전이 시작되며 마이그레이션이 이미 적용됐을 수 있다. 아무것도 바꾸지 않고, 위의 로그 요약 명령 결과와 함께 보고한 뒤 기다린다. |
+| 그 밖의 경우(어느 버전인지 판단할 수 없음) | 더 바꾸지 않고 그대로 보고한 뒤 기다린다. |
+
+첫 번째 경우에만 쓰는 `.env` 복구 명령:
+
+```bash
+cp -p /root/biny-ai-predeploy/env-before-2-$(cat /root/biny-ai-predeploy/update-2.stamp) /opt/biny-ai/.env
+grep '^IMAGE_TAG=' /opt/biny-ai/.env
+```
+
+기대값: `IMAGE_TAG=99af329f3f1555ede7ac7a97ac55da22747da1ce`.
+
+되돌리기(컨테이너 교체, DB 복원)는 어떤 경우에도 사용자가 요청할 때만 한다.
 
 ## 4. HTTPS로 새 버전 확인
 
@@ -269,23 +314,30 @@ ps -eo user,comm,args | grep -Ei 'hermes|openclaw' | grep -v grep | awk '{print 
 docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort > containers-after-2.txt
 docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-after-2.txt
 while read -r h; do printf '%s %s\n' "$h" "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/")"; done < sites.txt > sites-after-2.txt
-echo "== ports"; diff ports-before-2.txt ports-after-2.txt
-echo "== procs"; diff procs-before-2.txt procs-after-2.txt
-echo "== containers"; diff containers-before-2.txt containers-after-2.txt
-echo "== containers-detail"; diff containers-detail-before-2.txt containers-detail-after-2.txt
-echo "== sites"; diff sites-before-2.txt sites-after-2.txt
+for k in ports procs containers containers-detail sites; do cmp -s $k-before-2.txt $k-after-2.txt && echo "$k 같음" || echo "$k 다름"; done
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
 ```
 
 | 확인 | 기대값 |
 |---|---|
-| ports, procs, containers, sites | 네 개 모두 차이 없음 |
-| containers-detail | 차이 없음: `biny-ai`를 뺀 모든 컨테이너의 ID, 시작 시각, 재시작 횟수, health가 그대로(다시 시작된 컨테이너가 없음) |
+| ports, procs, containers, sites | 네 개 모두 `같음` |
+| containers-detail | `같음`: `biny-ai`를 뺀 모든 컨테이너의 ID, 시작 시각, 재시작 횟수, health가 그대로(다시 시작된 컨테이너가 없음) |
 | 메모리 | `biny-ai` 사용량이 256MiB 한도의 절반 이하 |
 
-containers-detail에서 health만 `starting`으로 달라졌으면 30초 뒤 한 번 더 비교한다. ID, 시작 시각, 재시작 횟수가 달라졌으면 보고한다.
+`다름`이 나오면 원문 `diff`를 출력하지 말고 아래처럼 요약만 본다.
 
-sites에 차이가 있으면 그 사이트 하나만 다시 확인한다(일시적인 오류일 수 있다). 계속 다르면 보고한다. 이때는 그 이름을 적어도 된다.
+```bash
+cd /root/biny-ai-predeploy
+echo "ports 바뀐 줄 수: $(diff ports-before-2.txt ports-after-2.txt | grep -c '^[<>]')"
+echo "procs 바뀐 줄 수: $(diff procs-before-2.txt procs-after-2.txt | grep -c '^[<>]')"
+echo "달라진 컨테이너:"; diff containers-before-2.txt containers-after-2.txt | awk '/^[<>]/{print $2}' | sort -u
+echo "달라진 컨테이너(상세):"; diff containers-detail-before-2.txt containers-detail-after-2.txt | awk '/^[<>]/{print $2}' | sort -u
+echo "달라진 사이트:"; diff sites-before-2.txt sites-after-2.txt | awk '/^[<>]/{print $2}' | sort -u
+```
+
+- containers-detail만 다르면 30초 뒤 한 번 더 비교한다(health가 `starting`일 수 있다). 계속 다르면 컨테이너 이름만 보고한다.
+- sites가 다르면 그 사이트 하나만 다시 확인한다(일시적인 오류일 수 있다). 계속 다르면 그 이름만 보고한다.
+- ports, procs가 다르면 바뀐 줄 수만 보고한다. 주소나 프로세스 원문은 적지 않는다.
 
 ## 6. 사용자 확인 (Hermes는 하지 않는다)
 
@@ -303,11 +355,11 @@ sites에 차이가 있으면 그 사이트 하나만 다시 확인한다(일시�
 [BINY AI 2단계 업데이트 보고]
 - 결과: 성공 / 실패(멈춘 단계: N)
 - 이미지: 99af329 → 55734a7 (실행 전 digest 일치: 예/아니오, 실행 후 digest 일치: 예/아니오)
-- 컨테이너: 10001:10001, 256MB, healthy, read-only, 127.0.0.1:3080만
-- 마이그레이션: 시작 로그에 오류 없음
+- 컨테이너: 10001:10001, 256MB, healthy, read-only, 내부 전용 포트 확인 완료
+- 마이그레이션: 시작 로그 조회 성공, 오류 0건
 - HTTPS: health ok, /api/me·/api/office·/api/devices 401, /api/agent/ping 토큰 없음·가짜 토큰 401, / no-cache
 - 보고 프로그램 파일 해시: 3개 모두 일치 / 불일치(파일 이름)
-- 기존 서비스: ports / procs / containers / containers-detail / sites 모두 차이 없음(사이트 N개, 재시작된 컨테이너 0개)
+- 기존 서비스: ports / procs / containers / containers-detail / sites 모두 같음(사이트 N개, 재시작된 컨테이너 0개)
 - biny-ai 메모리: 업데이트 전 XX MiB → 후 XX MiB
 - 되돌리기 준비: image-history.txt 기록, env-before-2-<시각>, DB 백업 파일 이름·크기·sha256, 무결성 ok·fk 0
 - 특이사항: (없으면 "없음")
@@ -319,19 +371,33 @@ sites에 차이가 있으면 그 사이트 하나만 다시 확인한다(일시�
 
 마이그레이션 005는 칸과 인덱스를 **더하기만** 한다. 이전 버전(`99af329`)은 새 칸을 쓰지 않고 무시하며, 이미 적용된 마이그레이션 기록도 문제 삼지 않는다. 그래서 이미지만 되돌려도 동작한다. 업데이트 뒤에 쌓인 PC 이벤트도 남는다.
 
+먼저 이전 이미지를 확보하고 digest를 확인한다. 이때는 아직 아무것도 멈추지 않는다.
+
+```bash
+OLD=99af329f3f1555ede7ac7a97ac55da22747da1ce
+docker image inspect ghcr.io/huynsolm/biny-ai:$OLD >/dev/null 2>&1 || docker pull ghcr.io/huynsolm/biny-ai:$OLD
+docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-ai:$OLD
+```
+
+기대값: `ghcr.io/huynsolm/biny-ai@sha256:54541364ecb833a3003e3c65f4a13ecb0e4be8fab8a1f3bf21ed1dc5718b0167` 포함. 다르거나 이미지를 받지 못하면 멈춘다. 지금 컨테이너는 그대로 둔다.
+
+일치하면 바꾼다.
+
 ```bash
 cd /opt/biny-ai && docker compose down
 cp -p /root/biny-ai-predeploy/env-before-2-$(cat /root/biny-ai-predeploy/update-2.stamp) /opt/biny-ai/.env
 grep '^IMAGE_TAG=' /opt/biny-ai/.env
-docker image inspect --format '{{join .RepoDigests " "}}' ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce || docker pull ghcr.io/huynsolm/biny-ai:99af329f3f1555ede7ac7a97ac55da22747da1ce
-docker compose up -d --no-deps --pull never biny-ai
+docker compose up -d --no-deps --pull never biny-ai; echo "up-exit=$?"
 sleep 20
 docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' biny-ai
+docker inspect --format '{{join .RepoDigests " "}}' "$(docker inspect --format '{{.Image}}' biny-ai)"
 curl -fsS http://127.0.0.1:3080/api/health; echo
 ```
 
 | 확인 | 기대값 |
 |---|---|
+| `up-exit` | `0` |
+| RepoDigests | `sha256:54541364...` 포함 |
 | `IMAGE_TAG` | `99af329f3f1555ede7ac7a97ac55da22747da1ce` |
 | inspect | `...:99af329... healthy` |
 | health | `{"ok":true}` |
@@ -359,4 +425,4 @@ sha256sum -c /root/biny-ai-predeploy/update-2-backup.txt
 
 기대값: `...: OK`. 다르면 멈춘다.
 
-순서: 컨테이너 `down` → `.env`를 이전 버전으로(A와 같음) → 백업 파일로 DB 덮어쓰기(`-wal`, `-shm` 삭제, 소유자 `10001:10001`, 권한 `600`) → `up -d` → healthy와 로그인 확인.
+순서: A의 이전 이미지 확보·digest 확인 → 컨테이너 `down` → `.env`를 이전 버전으로(A와 같음) → 백업 파일로 DB 덮어쓰기(`-wal`, `-shm` 삭제, 소유자 `10001:10001`, 권한 `600`) → `up -d` → healthy와 로그인 확인.
