@@ -363,7 +363,31 @@ test('every work API needs login and mutations check Origin', async () => {
   for (const url of ['/api/today', '/api/work-items', `/api/work-items/${id}`, '/api/work-presets', '/api/work-defaults?tag=a', '/api/work-settings', '/api/ai-activity']) {
     expect((await anon.inject({ method: 'GET', url })).statusCode, url).toBe(401);
   }
+  for (const url of ['/api/reports/daily?start=2026-12-18', '/api/reports/weekly?start=2026-12-14&draft=1']) {
+    expect((await anon.inject({ method: 'GET', url })).statusCode, url).toBe(401);
+  }
+  const taskId = mkTask(a.db, {});
+  const pid = (await a.call('POST', '/api/work-presets', { kind: 'service', label: '서비스9' })).json().id;
+  const mutations: ['POST' | 'PATCH' | 'PUT' | 'DELETE', string, object][] = [
+    ['POST', '/api/work-items', base],
+    ['PATCH', `/api/work-items/${id}`, { summary: 'x' }],
+    ['DELETE', `/api/work-items/${id}`, {}],
+    ['POST', `/api/work-items/${id}/duplicate`, {}],
+    ['PUT', `/api/work-items/${id}/entries/2026-12-18`, { status: 'doing' }],
+    ['DELETE', `/api/work-items/${id}/entries/2026-12-18`, {}],
+    ['PUT', `/api/work-items/${id}/tasks/${taskId}`, {}],
+    ['DELETE', `/api/work-items/${id}/tasks/${taskId}`, {}],
+    ['POST', '/api/work-presets', { kind: 'service', label: '서비스8' }],
+    ['PATCH', `/api/work-presets/${pid}`, { archived: true }],
+    ['PATCH', '/api/work-settings', { dailyTargetHours: 7 }],
+    ['PUT', '/api/reports/daily?start=2026-12-18', { options: {}, rows: [], memo: '' }],
+  ];
   const evil = { cookie: a.cookie, origin: 'https://evil.biny.cloud' };
-  expect((await a.app.inject({ method: 'POST', url: '/api/work-items', headers: evil, payload: base })).statusCode).toBe(403);
-  expect((await a.app.inject({ method: 'PUT', url: `/api/work-items/${id}/entries/2026-12-18`, headers: evil, payload: { status: 'doing' } })).statusCode).toBe(403);
+  for (const [method, url, payload] of mutations) {
+    expect((await anon.inject({ method, url, payload })).statusCode, `${method} ${url} anon`).toBe(401);
+    expect((await a.app.inject({ method, url, headers: evil, payload })).statusCode, `${method} ${url} evil`).toBe(403);
+  }
+  // 막힌 요청은 아무것도 바꾸지 않았다
+  expect((await a.call('GET', `/api/work-items/${id}`)).statusCode).toBe(200);
+  expect((await a.call('GET', '/api/reports/daily?start=2026-12-18')).json().saved).toBe(false);
 });
