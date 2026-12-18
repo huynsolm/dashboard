@@ -87,3 +87,15 @@ test('save and next keeps service, category, class and tags', async () => {
   expect(val('한 줄 설명')).toBe('');
   expect(val('시간')).toBe('');
 });
+
+test('progress alone is enough to send the first entry (0 hours)', async () => {
+  const saved = vi.fn();
+  render(<WorkForm date="2026-12-14" onSaved={saved} onCancel={() => {}} />);
+  type('작업 종류', '배너 수정');
+  type('서비스 구분', '서비스1');
+  type('진척도', '60');
+  fireEvent.click(screen.getByText('저장'));
+  await waitFor(() => expect(saved).toHaveBeenCalled());
+  const body = vi.mocked(post).mock.calls[0][1] as Record<string, unknown>;
+  expect(body.entry).toEqual({ date: '2026-12-14', hours: 0, detail: '', status: 'doing', progress: 60 });
+});

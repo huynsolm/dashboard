@@ -47,6 +47,11 @@ export function setLeaveGuard(fn: (() => boolean) | null): void {
   guard = fn;
 }
 
+/** 화면을 떠나도 되는지 이동 막기에 묻는다(로그아웃처럼 주소 이동이 아닌 떠남에 쓴다) */
+export function confirmLeave(): boolean {
+  return !guard || guard();
+}
+
 /** 이동했으면 true, 이동 막기가 거부하면 false */
 export function navigate(to: string, opts: { force?: boolean; replace?: boolean } = {}): boolean {
   if (location.pathname + location.search === to) return true;

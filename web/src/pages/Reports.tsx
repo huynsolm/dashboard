@@ -15,7 +15,9 @@ const DEFAULT_WEEKLY: WeeklyOptions = { detail: 'full', weekend: false };
 
 const KST_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 function savedLabel(iso: string): string {
-  const p = Object.fromEntries(KST_TIME.formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return '(저장 시각 확인 불가)';
+  const p = Object.fromEntries(KST_TIME.formatToParts(t).map((x) => [x.type, x.value]));
   return `${p.month}/${p.day} ${p.hour}:${p.minute}`;
 }
 
@@ -45,6 +47,14 @@ function overCells(r: ReportRow, kind: ReportKind): Set<string> {
   return bad;
 }
 
+/** 응답의 주간 선택을 늘 두 값이 있는 모양으로 */
+const normWeekly = (o: Partial<WeeklyOptions> | undefined): WeeklyOptions => ({ detail: o?.detail === 'brief' ? 'brief' : 'full', weekend: o?.weekend === true });
+
+/** 편집용 줄: 줄 이동·삭제에도 따라가는 화면 안 번호(key) */
+type Item = { key: number; r: ReportRow };
+let keySeq = 0;
+const toItems = (rows: ReportRow[]): Item[] => rows.map((r) => ({ key: ++keySeq, r }));
+
 function query(kind: ReportKind, start: string, options: ReportOptions, draft: boolean): string {
   let q = `/api/reports/${kind}?start=${start}`;
   if (kind === 'weekly') {
@@ -62,17 +72,23 @@ export function Reports() {
   const start = kind === 'weekly' ? mondayOf(day) : day;
 
   const [report, setReport] = useState<ReportData | null>(null);
-  const [rows, setRows] = useState<ReportRow[]>([]);
+  const [items, setItems] = useState<Item[]>([]);
   const [memo, setMemo] = useState('');
   const [options, setOptions] = useState<ReportOptions>(kind === 'weekly' ? DEFAULT_WEEKLY : {});
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [showAi, setShowAi] = useState(false);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
   const reqId = useRef(0);
+  const editRev = useRef(0); // 고칠 때마다 1씩: 저장 중 더 고쳤는지 확인
+  const period = `${kind}|${start}`;
+  const periodRef = useRef(period);
+  periodRef.current = period;
+  const rows = items.map((x) => x.r);
 
   // 다른 메뉴·뒤로 가기·창 닫기 전에 확인
   useEffect(() => {
@@ -90,26 +106,29 @@ export function Reports() {
   }, []);
 
   const load = (opts: ReportOptions, draft: boolean) => {
+    // 받는 동안은 고치기·저장·복사를 막는다. 선택과 줄은 응답이 오면 함께 바꾼다.
     const id = ++reqId.current;
     setError('');
     setMsg('');
+    setLoading(true);
     get<ReportData>(query(kind, start, opts, draft))
       .then((r) => {
         if (id !== reqId.current) return;
         setReport(r);
-        setRows(r.rows);
+        setItems(toItems(r.rows));
         setMemo(r.memo);
-        setOptions(r.options);
+        setOptions(kind === 'weekly' ? normWeekly(r.options as Partial<WeeklyOptions>) : {});
         setDirty(false);
       })
       .catch((e) => {
         if (id !== reqId.current) return;
         setReport(null);
-        setRows([]);
+        setItems([]);
         setMemo('');
         setDirty(false);
         setError(e instanceof ApiError || e instanceof Error ? e.message : '불러오지 못했습니다');
-      });
+      })
+      .finally(() => id === reqId.current && setLoading(false));
   };
 
   // 기간·종류가 바뀌면 저장본(없으면 초안)을 연다
@@ -117,6 +136,8 @@ export function Reports() {
     const opts = kind === 'weekly' ? DEFAULT_WEEKLY : {};
     setOptions(opts);
     setReport(null);
+    setItems([]);
+    setMemo('');
     setShowAi(false);
     load(opts, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,15 +156,18 @@ export function Reports() {
   };
   const changeOptions = (o: WeeklyOptions) => {
     if (!ok()) return;
-    setOptions(o);
     load(o, true);
   };
 
-  const edit = (fn: (rs: ReportRow[]) => ReportRow[]) => {
-    setRows(fn);
+  const touch = () => {
+    editRev.current += 1;
     setDirty(true);
   };
-  const setCell = <K extends keyof ReportRow>(i: number, k: K, v: ReportRow[K]) => edit((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const edit = (fn: (xs: Item[]) => Item[]) => {
+    setItems(fn);
+    touch();
+  };
+  const setCell = <K extends keyof ReportRow>(key: number, k: K, v: ReportRow[K]) => edit((xs) => xs.map((x) => (x.key === key ? { key, r: { ...x.r, [k]: v } } : x)));
   const move = (i: number, d: -1 | 1) =>
     edit((rs) => {
       const j = i + d;
@@ -157,17 +181,23 @@ export function Reports() {
   const bytes = jsonBytes({ options, rows, memo });
   const overs = rows.map((r) => overCells(r, kind));
   const overAny = overs.some((s) => s.size > 0) || rows.length > REPORT_LIMITS.rows || memo.length > REPORT_LIMITS.memo || bytes > REPORT_LIMITS.bodyBytes;
-  const canSave = !!report && !error && !overAny && !saving;
+  const busy = loading || saving;
+  const canSave = !!report && !error && !overAny && !busy;
 
   const save = async () => {
+    // 보낸 내용과 기간을 기억해, 응답이 왔을 때 그대로일 때만 "저장됨"으로 한다
+    const sentRev = editRev.current;
+    const sentPeriod = period;
+    const body = { options, rows, memo };
     setSaving(true);
     setMsg('');
     try {
-      const r = await put<{ savedAt: string }>(`/api/reports/${kind}?start=${start}`, { options, rows, memo });
-      setReport((p) => (p ? { ...p, saved: true, savedAt: r.savedAt, rows, memo, options } : p));
-      setDirty(false);
+      const r = await put<{ savedAt: string }>(`/api/reports/${kind}?start=${start}`, body);
+      if (periodRef.current !== sentPeriod) return;
+      setReport((p) => (p ? { ...p, saved: true, savedAt: r.savedAt, ...body } : p));
+      if (editRev.current === sentRev) setDirty(false);
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : '저장하지 못했습니다');
+      if (periodRef.current === sentPeriod) setMsg(e instanceof Error ? e.message : '저장하지 못했습니다');
     } finally {
       setSaving(false);
     }
@@ -190,7 +220,7 @@ export function Reports() {
       : report?.savedAt
         ? `저장 안 됨 · 저장본 ${savedLabel(report.savedAt)} 있음`
         : '저장 안 됨';
-  const weekly = kind === 'weekly' ? (options as WeeklyOptions) : null;
+  const weekly = kind === 'weekly' ? normWeekly(options as Partial<WeeklyOptions>) : null;
 
   return (
     <div className="reports work-page">
@@ -212,13 +242,13 @@ export function Reports() {
           {weekly && (
             <span className="report-options">
               <label>
-                <input type="radio" name="detail" checked={weekly.detail === 'full'} onChange={() => changeOptions({ ...weekly, detail: 'full' })} /> 상세히
+                <input type="radio" name="detail" disabled={busy} checked={weekly.detail === 'full'} onChange={() => changeOptions({ ...weekly, detail: 'full' })} /> 상세히
               </label>
               <label>
-                <input type="radio" name="detail" checked={weekly.detail === 'brief'} onChange={() => changeOptions({ ...weekly, detail: 'brief' })} /> 간단히
+                <input type="radio" name="detail" disabled={busy} checked={weekly.detail === 'brief'} onChange={() => changeOptions({ ...weekly, detail: 'brief' })} /> 간단히
               </label>
               <label>
-                <input type="checkbox" checked={weekly.weekend} onChange={(e) => changeOptions({ ...weekly, weekend: e.target.checked })} /> 토·일 포함
+                <input type="checkbox" disabled={busy} checked={weekly.weekend} onChange={(e) => changeOptions({ ...weekly, weekend: e.target.checked })} /> 토·일 포함
               </label>
             </span>
           )}
@@ -227,7 +257,9 @@ export function Reports() {
         {error && <p className="error-text">{error}</p>}
         {report?.weekendExcluded && report.weekendExcluded.count > 0 && (
           <p className="notice">
-            주말 기록 {report.weekendExcluded.count}건({report.weekendExcluded.hours}H)은 주간 집계에서 빠져 있습니다.
+            {report.saved
+              ? `지금 업무 기록 기준으로 주말 ${report.weekendExcluded.count}건(${report.weekendExcluded.hours}H)이 주간 집계에서 빠져 있습니다. 저장한 보고서 내용은 바뀌지 않았습니다.`
+              : `주말 기록 ${report.weekendExcluded.count}건(${report.weekendExcluded.hours}H)은 주간 집계에서 빠져 있습니다.`}
           </p>
         )}
         {weekly && <p className="muted">진척도는 묶음 안 업무 중 가장 낮은 값입니다.</p>}
@@ -240,6 +272,8 @@ export function Reports() {
       </section>
 
       <section className="card report-table-wrap">
+        {loading && <p className="muted">불러오는 중…</p>}
+        <fieldset className="bare" disabled={busy}>
         <table className="report-table">
           <thead>
             <tr>
@@ -258,27 +292,27 @@ export function Reports() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => {
+            {items.map(({ key, r }, i) => {
               const bad = overs[i];
               const cls = (k: string) => (bad.has(k) ? 'over' : undefined);
               const text = (k: (typeof TEXT_KEYS)[number], label: string) => (
                 <td>
-                  <input aria-label={label} className={cls(k)} value={r[k]} onChange={(e) => setCell(i, k, e.target.value)} />
+                  <input aria-label={label} className={cls(k)} value={r[k]} onChange={(e) => setCell(key, k, e.target.value)} />
                 </td>
               );
               const date = (k: 'startDate' | 'dueDate' | 'doneDate', label: string) => (
                 <td>
-                  <input type="date" aria-label={label} value={r[k] ?? ''} onChange={(e) => setCell(i, k, isDay(e.target.value) ? e.target.value : null)} />
+                  <input type="date" aria-label={label} value={r[k] ?? ''} onChange={(e) => setCell(key, k, isDay(e.target.value) ? e.target.value : null)} />
                 </td>
               );
               return (
-                <tr key={i}>
+                <tr key={key}>
                   {text('service', '서비스 구분')}
                   {text('category', '분류')}
                   {text('workClass', '업무구분')}
                   {text('workType', '주요 업무')}
                   <td>
-                    <textarea aria-label="상세 진행 내용" className={cls('detail')} rows={3} value={r.detail} onChange={(e) => setCell(i, 'detail', e.target.value)} />
+                    <textarea aria-label="상세 진행 내용" className={cls('detail')} rows={3} value={r.detail} onChange={(e) => setCell(key, 'detail', e.target.value)} />
                   </td>
                   {date('startDate', '착수일')}
                   {date('dueDate', '목표일')}
@@ -291,7 +325,7 @@ export function Reports() {
                       max={100}
                       step={1}
                       value={r.progress ?? ''}
-                      onChange={(e) => setCell(i, 'progress', e.target.value === '' ? null : Math.round(Number(e.target.value)))}
+                      onChange={(e) => setCell(key, 'progress', e.target.value === '' ? null : Math.round(Number(e.target.value)))}
                     />
                   </td>
                   {date('doneDate', '실제완료일')}
@@ -304,7 +338,7 @@ export function Reports() {
                       max={kind === 'weekly' ? 168 : 24}
                       step={0.1}
                       value={r.hours ?? ''}
-                      onChange={(e) => setCell(i, 'hours', e.target.value === '' ? null : Math.round(Number(e.target.value) * 10) / 10)}
+                      onChange={(e) => setCell(key, 'hours', e.target.value === '' ? null : Math.round(Number(e.target.value) * 10) / 10)}
                     />
                   </td>
                   {text('note', '비고')}
@@ -315,7 +349,7 @@ export function Reports() {
                     <button className="btn small ghost" aria-label="아래로" disabled={i === rows.length - 1} onClick={() => move(i, 1)}>
                       ↓
                     </button>
-                    <button className="btn small ghost" aria-label="줄 삭제" onClick={() => edit((rs) => rs.filter((_, j) => j !== i))}>
+                    <button className="btn small ghost" aria-label="줄 삭제" onClick={() => edit((xs) => xs.filter((x) => x.key !== key))}>
                       ✕
                     </button>
                   </td>
@@ -325,12 +359,16 @@ export function Reports() {
           </tbody>
         </table>
         {rows.length === 0 && !error && report && <p className="muted">이 기간에 기록이 없습니다.</p>}
-        <button className="btn small" onClick={() => edit((rs) => [...rs, emptyRow()])}>
-          + 줄 추가
-        </button>
+        <div>
+          <button className="btn small" onClick={() => edit((xs) => [...xs, { key: ++keySeq, r: emptyRow() }])}>
+            + 줄 추가
+          </button>
+        </div>
+        </fieldset>
       </section>
 
       <section className="card">
+        <fieldset className="bare" disabled={busy}>
         <label className="field">
           메모
           <textarea
@@ -340,42 +378,53 @@ export function Reports() {
             value={memo}
             onChange={(e) => {
               setMemo(e.target.value);
-              setDirty(true);
+              touch();
             }}
           />
         </label>
+        </fieldset>
         <p className="muted">
           크기 {(bytes / 1024).toFixed(1)}KB / {REPORT_LIMITS.bodyBytes / 1024}KB · {rows.length}/{REPORT_LIMITS.rows}줄
         </p>
         <div className="report-actions">
-          <button className="btn small" onClick={regenerate}>
+          <button className="btn small" onClick={regenerate} disabled={busy}>
             다시 만들기
           </button>
           {kind === 'daily' && (
-            <button className="btn small" onClick={() => setShowAi((v) => !v)} disabled={rows.length === 0}>
+            <button className="btn small" onClick={() => setShowAi((v) => !v)} disabled={busy || rows.length === 0}>
               AI 작업 불러오기
             </button>
           )}
           <button className="btn small primary" onClick={save} disabled={!canSave}>
             저장
           </button>
-          <CopyButton text={rowsToTsv(rows)} label="시트용 복사" />
-          <CopyButton text={notesToTsv(rows)} label="비고 복사" />
-          <CopyButton text={markdown()} label="Markdown 복사" />
-          <button className="btn small" onClick={download}>
+          <CopyButton text={rowsToTsv(rows)} label="시트용 복사" disabled={busy} />
+          <CopyButton text={notesToTsv(rows)} label="비고 복사" disabled={busy} />
+          <CopyButton text={markdown()} label="Markdown 복사" disabled={busy} />
+          <button className="btn small" onClick={download} disabled={busy}>
             Markdown 내려받기
           </button>
         </div>
         {msg && <p className="error-text">{msg}</p>}
         <p className="muted">붙여 넣을 때 시트의 "서비스 구분" 칸을 선택하세요({kind === 'daily' ? '일일 D열' : '주간 C열'}).</p>
-        {showAi && kind === 'daily' && <AiPicker date={start} rows={rows} onAdd={(i, line) => setCell(i, 'detail', appendLine(rows[i].detail, line))} />}
+        {showAi && kind === 'daily' && (
+          <AiPicker
+            date={start}
+            items={items}
+            disabled={busy}
+            onAdd={(key, line) => {
+              const it = items.find((x) => x.key === key);
+              if (it) setCell(key, 'detail', appendLine(it.r.detail, line));
+            }}
+          />
+        )}
       </section>
     </div>
   );
 }
 
 /** 그날 AI 작업을 골라 고른 줄의 상세 끝에 한 줄 보탠다(설계 6.2와 같은 문구) */
-function AiPicker({ date, rows, onAdd }: { date: string; rows: ReportRow[]; onAdd(i: number, line: string): void }) {
+function AiPicker({ date, items, disabled, onAdd }: { date: string; items: Item[]; disabled: boolean; onAdd(key: number, line: string): void }) {
   const [tasks, setTasks] = useState<AiTask[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [pick, setPick] = useState<Record<number, number>>({});
@@ -390,9 +439,18 @@ function AiPicker({ date, rows, onAdd }: { date: string; rows: ReportRow[]; onAd
   }, [date]);
   const more = async () => {
     if (!next) return;
-    const r = await get<{ tasks: AiTask[]; next: string | null }>(`/api/ai-activity?date=${date}&cursor=${encodeURIComponent(next)}`);
-    setTasks((t) => [...t, ...r.tasks]);
-    setNext(r.next);
+    try {
+      const r = await get<{ tasks: AiTask[]; next: string | null }>(`/api/ai-activity?date=${date}&cursor=${encodeURIComponent(next)}`);
+      setTasks((t) => [...t, ...r.tasks]);
+      setNext(r.next);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : '불러오지 못했습니다');
+    }
+  };
+  // 고른 줄이 지워졌으면 고르지 않은 것으로 본다(첫 줄로 옮기지 않는다)
+  const target = (taskId: number): number | null => {
+    const k = pick[taskId] ?? items[0]?.key;
+    return k !== undefined && items.some((x) => x.key === k) ? k : null;
   };
   return (
     <div className="ai-picker">
@@ -402,14 +460,22 @@ function AiPicker({ date, rows, onAdd }: { date: string; rows: ReportRow[]; onAd
         {tasks.map((t) => (
           <li key={t.id}>
             <span>{aiLine(t)}</span>{' '}
-            <select aria-label="줄 고르기" value={pick[t.id] ?? 0} onChange={(e) => setPick((p) => ({ ...p, [t.id]: Number(e.target.value) }))}>
-              {rows.map((r, i) => (
-                <option key={i} value={i}>
-                  {i + 1}. {r.workType || '(빈 줄)'}
+            <select aria-label="줄 고르기" value={target(t.id) ?? ''} onChange={(e) => setPick((p) => ({ ...p, [t.id]: Number(e.target.value) }))}>
+              {target(t.id) === null && <option value="">줄 고르기</option>}
+              {items.map((x, i) => (
+                <option key={x.key} value={x.key}>
+                  {i + 1}. {x.r.workType || '(빈 줄)'}
                 </option>
               ))}
             </select>{' '}
-            <button className="btn small" onClick={() => onAdd(pick[t.id] ?? 0, aiLine(t))}>
+            <button
+              className="btn small"
+              disabled={disabled || target(t.id) === null}
+              onClick={() => {
+                const k = target(t.id);
+                if (k !== null) onAdd(k, aiLine(t));
+              }}
+            >
               보태기
             </button>
           </li>

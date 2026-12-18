@@ -13,7 +13,7 @@ import { Today } from './pages/Today';
 import { WorkDetail } from './pages/WorkDetail';
 import { Reports } from './pages/Reports';
 import { isDay, kstToday } from './work/dates';
-import { onInternalClick, replaceUrl, useLocation } from './router';
+import { confirmLeave, onInternalClick, replaceUrl, useLocation } from './router';
 
 type Theme = 'light' | 'dark' | null;
 
@@ -110,6 +110,7 @@ export function App() {
           <button
             className="btn small ghost"
             onClick={async () => {
+              if (!confirmLeave()) return; // 보고서를 고치는 중이면 먼저 묻는다
               await post('/api/logout');
               setAuthed(false);
             }}

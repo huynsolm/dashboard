@@ -95,7 +95,7 @@ export function WorkForm({ date, initial, onSaved, onCancel }: { date: string; i
 
   const options = (kind: Preset['kind']) => presets.filter((p) => p.kind === kind && !p.archived).map((p) => <option key={p.id} value={p.label} />);
 
-  const entryFilled = e.hours !== '' || e.detail.trim() !== '' || e.status === 'done';
+  const entryFilled = e.hours !== '' || e.progress !== '' || e.detail.trim() !== '' || e.status === 'done';
 
   const save = async (again: boolean) => {
     setMsg('');

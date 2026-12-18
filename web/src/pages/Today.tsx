@@ -58,11 +58,17 @@ export function Today() {
       .catch(() => {});
     get<ReportData>(`/api/reports/daily?start=${d}`)
       .then((r) => d === dateRef.current && setReport(r))
-      .catch(() => setReport(null));
+      .catch(() => d === dateRef.current && setReport(null));
   }, []);
 
   useEffect(() => {
+    // 날짜가 바뀌면 지난 날짜의 보고서·목록을 바로 비운다(늦게 온 응답이 새 날짜에 섞이지 않게)
     setData(null);
+    setReport(null);
+    setAi([]);
+    setAiNext(null);
+    setMorePending([]);
+    setPendingNext(null);
     setEditing(new Set());
     load();
   }, [date, load]);
@@ -89,17 +95,30 @@ export function Today() {
     }
   };
 
+  const fail = (e: unknown, fallback: string) => setMsg(e instanceof Error ? e.message : fallback);
   const loadMorePending = async () => {
     if (!pendingNext) return;
-    const t = await get<TodayData>(`/api/today?date=${date}&pendingCursor=${encodeURIComponent(pendingNext)}`);
-    setMorePending((x) => [...x, ...t.pending]);
-    setPendingNext(t.pendingNext);
+    const d = date;
+    try {
+      const t = await get<TodayData>(`/api/today?date=${d}&pendingCursor=${encodeURIComponent(pendingNext)}`);
+      if (d !== dateRef.current) return;
+      setMorePending((x) => [...x, ...t.pending]);
+      setPendingNext(t.pendingNext);
+    } catch (e) {
+      fail(e, '더 불러오지 못했습니다');
+    }
   };
   const loadMoreAi = async () => {
     if (!aiNext) return;
-    const r = await get<{ tasks: AiTask[]; next: string | null }>(`/api/ai-activity?date=${date}&cursor=${encodeURIComponent(aiNext)}`);
-    setAi((x) => [...x, ...r.tasks]);
-    setAiNext(r.next);
+    const d = date;
+    try {
+      const r = await get<{ tasks: AiTask[]; next: string | null }>(`/api/ai-activity?date=${d}&cursor=${encodeURIComponent(aiNext)}`);
+      if (d !== dateRef.current) return;
+      setAi((x) => [...x, ...r.tasks]);
+      setAiNext(r.next);
+    } catch (e) {
+      fail(e, '더 불러오지 못했습니다');
+    }
   };
 
   const entries = data?.entries ?? [];
@@ -108,17 +127,27 @@ export function Today() {
 
   const addAi = async (t: AiTask, itemId: number) => {
     const cur = entries.find((e) => e.item.id === itemId)?.entry;
-    await put(`/api/work-items/${itemId}/entries/${date}`, { status: cur?.status ?? 'doing', detail: appendLine(cur?.detail ?? '', aiLine(t)) });
-    load();
+    try {
+      await put(`/api/work-items/${itemId}/entries/${date}`, { status: cur?.status ?? 'doing', detail: appendLine(cur?.detail ?? '', aiLine(t)) });
+      load();
+    } catch (e) {
+      fail(e, '기록에 보태지 못했습니다');
+    }
   };
   const linkAi = async (t: AiTask, itemId: number) => {
-    await put(`/api/work-items/${itemId}/tasks/${t.id}`, {});
-    load();
+    try {
+      await put(`/api/work-items/${itemId}/tasks/${t.id}`, {});
+      load();
+    } catch (e) {
+      fail(e, '연결하지 못했습니다');
+    }
   };
 
   const total = data?.totalHours ?? 0;
   const target = data?.targetHours ?? 8;
-  const rows = report?.rows ?? [];
+  // 지금 날짜의 보고서일 때만 복사한다
+  const dayReport = report && report.start === date ? report : null;
+  const rows = dayReport?.rows ?? [];
   const doneCount = entries.filter((e) => e.entry.status === 'done').length;
 
   return (
@@ -236,19 +265,24 @@ export function Today() {
       </section>
 
       <div className="row wrap">
-        <CopyButton text={rowsToTsv(rows)} label={`일일 시트용 복사 (${rows.length}줄)`} disabled={!report} />
-        <CopyButton text={notesToTsv(rows)} label="비고 복사" disabled={!report} />
+        <CopyButton text={rowsToTsv(rows)} label={`일일 시트용 복사 (${rows.length}줄)`} disabled={!dayReport} />
+        <CopyButton text={notesToTsv(rows)} label="비고 복사" disabled={!dayReport} />
         <a className="btn small" href={`/reports?kind=daily&date=${date}`} onClick={onInternalClick}>
           보고서로 열기
         </a>
       </div>
-      <p className="muted small">붙여 넣을 때 시트의 "서비스 구분" 칸(D열)을 선택하세요.{report?.saved ? ' 저장한 보고서 기준입니다.' : ''}</p>
+      <p className="muted small">붙여 넣을 때 시트의 "서비스 구분" 칸(D열)을 선택하세요.{dayReport?.saved ? ' 저장한 보고서 기준입니다.' : ''}</p>
     </div>
   );
 }
 
 function AiRow({ task: t, choices, onAdd, onLink }: { task: AiTask; choices: WorkItem[]; onAdd(t: AiTask, id: number): void; onLink(t: AiTask, id: number): void }) {
-  const [pick, setPick] = useState<string>(t.workItemIds[0] ? String(t.workItemIds[0]) : '');
+  // 연결된 업무가 오늘 목록에 있을 때만 미리 고른다(보이지 않는 업무를 고치지 않게)
+  const [picked, setPick] = useState<string>(() => {
+    const id = t.workItemIds.find((x) => choices.some((c) => c.id === x));
+    return id ? String(id) : '';
+  });
+  const pick = choices.some((c) => String(c.id) === picked) ? picked : '';
   return (
     <li>
       <div className="row wrap">
@@ -297,19 +331,31 @@ function WorkSearch({ date }: { date: string }) {
     const s = p.toString();
     return `/api/work-items${s ? `?${s}` : ''}`;
   };
+  const [err, setErr] = useState('');
   const run = async () => {
-    const r = await get<{ items: { item: WorkItem; state: WorkState }[]; next: string | null }>(query());
-    setItems(r.items);
-    setNext(r.next);
+    setErr('');
+    try {
+      const r = await get<{ items: { item: WorkItem; state: WorkState }[]; next: string | null }>(query());
+      setItems(r.items);
+      setNext(r.next);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '찾지 못했습니다');
+    }
   };
   const more = async () => {
     if (!next) return;
-    const r = await get<{ items: { item: WorkItem; state: WorkState }[]; next: string | null }>(query(next));
-    setItems((x) => [...(x ?? []), ...r.items]);
-    setNext(r.next);
+    setErr('');
+    try {
+      const r = await get<{ items: { item: WorkItem; state: WorkState }[]; next: string | null }>(query(next));
+      setItems((x) => [...(x ?? []), ...r.items]);
+      setNext(r.next);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '더 불러오지 못했습니다');
+    }
   };
   return (
     <section className="card">
+      {err && <p className="error-text">{err}</p>}
       <form
         className="row wrap"
         onSubmit={(e) => {

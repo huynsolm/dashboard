@@ -79,3 +79,19 @@ test('보드 화면에서 할 일·프로젝트 카드가 그대로 보인다', 
   expect(screen.getByText('오늘 할 일 하나')).toBeTruthy();
   expect(menu().getByRole('link', { name: /오피스/ }).className).toContain('active');
 });
+
+test('logout asks the leave guard first and does nothing when refused', async () => {
+  const { post } = await import('../src/api');
+  const { setLeaveGuard } = await import('../src/router');
+  render(<App />);
+  const out = await screen.findByText('로그아웃');
+  const ask = vi.fn(() => false);
+  setLeaveGuard(ask);
+  fireEvent.click(out);
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(post)).not.toHaveBeenCalledWith('/api/logout');
+  ask.mockReturnValue(true);
+  fireEvent.click(out);
+  expect(vi.mocked(post)).toHaveBeenCalledWith('/api/logout');
+  setLeaveGuard(null);
+});

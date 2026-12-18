@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { del, get, post, put } from '../api';
+import { ApiError, del, get, post, put } from '../api';
 import { navigate, onInternalClick } from '../router';
 import { useLive } from '../useLive';
 import { dayLabel, kstToday } from '../work/dates';
@@ -16,22 +16,35 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
   const [edit, setEdit] = useState(false);
   const [editing, setEditing] = useState<string | null>(null); // 고치는 기록 날짜
   const [msg, setMsg] = useState('');
-  const load = useCallback(() => {
-    get<WorkDetailData>(`/api/work-items/${id}?asOf=${asOf}`)
-      .then(setD)
-      .catch(() => setMissing(true));
-  }, [id, asOf]);
-  useEffect(load, [load]);
+  const [loadErr, setLoadErr] = useState('');
+  // 404만 "없음"으로 본다. 그 밖의 오류는 안내만 하고, 다음 조회가 되면 지운다.
+  const load = useCallback(
+    () =>
+      get<WorkDetailData>(`/api/work-items/${id}?asOf=${asOf}`)
+        .then((r) => {
+          setD(r);
+          setMissing(false);
+          setLoadErr('');
+        })
+        .catch((e) => {
+          if (e instanceof ApiError && e.status === 404) setMissing(true);
+          else setLoadErr(e instanceof Error ? `불러오지 못했습니다: ${e.message}` : '불러오지 못했습니다');
+        }),
+    [id, asOf],
+  );
+  useEffect(() => {
+    load();
+  }, [load]);
   useLive(load);
 
   if (missing) return <p className="pad">업무를 찾을 수 없습니다.</p>;
-  if (!d) return null;
+  if (!d) return loadErr ? <p className="pad error-text">{loadErr}</p> : null;
   const { item, state } = d;
   const act = async (status: 'done' | 'doing') => {
     try {
       await put(`/api/work-items/${id}/entries/${asOf}`, { status });
-      if (status === 'doing') setEditing(asOf); // 다시 열면 진척도를 바로 고칠 수 있게
-      load();
+      await load();
+      if (status === 'doing') setEditing(asOf); // 다시 연 기록을 받은 뒤 편집기를 연다(진척도를 바로 고칠 수 있게)
     } catch (e) {
       setMsg(e instanceof Error ? e.message : '바꾸지 못했습니다');
     }
@@ -84,6 +97,7 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
         )}
         {item.note && <p className="small">비고: {item.note}</p>}
         {msg && <p className="notice">{msg}</p>}
+        {loadErr && <p className="error-text">{loadErr}</p>}
         <div className="row wrap">
           {state.status !== 'done' ? (
             <button className="btn small primary" onClick={() => act('done')}>
@@ -133,7 +147,7 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
               </div>
               {editing === e.date ? (
                 <EntryEditor
-                  key={`${e.id}-${e.status}-${e.progress}`}
+                  key={e.id}
                   itemId={id}
                   entry={e}
                   onDone={() => {

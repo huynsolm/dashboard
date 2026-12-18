@@ -37,6 +37,8 @@ const ROWS: ReportRow[] = [
 ];
 let today: TodayData;
 const calls: string[] = [];
+let reportGate: Promise<void> | null = null;
+let aiLinked: number[] = [];
 
 vi.mock('../src/api', async () => {
   const real = await vi.importActual<typeof import('../src/api')>('../src/api');
@@ -49,9 +51,13 @@ vi.mock('../src/api', async () => {
         return { ...today, date: d };
       }
       if (path.startsWith('/api/ai-activity')) {
-        return { tasks: [{ id: 7, tool: 'codex', toolName: 'Codex', projectName: '서비스1 사이트', status: 'done', title: null, lastAt: '2026-12-18T01:00:00.000Z', workItemIds: [] }], next: null };
+        return { tasks: [{ id: 7, tool: 'codex', toolName: 'Codex', projectName: '서비스1 사이트', status: 'done', title: null, lastAt: '2026-12-18T01:00:00.000Z', workItemIds: aiLinked }], next: null };
       }
-      if (path.startsWith('/api/reports/daily')) return { kind: 'daily', start: '2026-12-18', end: '2026-12-18', saved: false, savedAt: null, options: {}, rows: ROWS, memo: '', weekendExcluded: null };
+      if (path.startsWith('/api/reports/daily')) {
+        if (reportGate) await reportGate;
+        const d = new URL(path, 'http://x').searchParams.get('start');
+        return { kind: 'daily', start: d, end: d, saved: false, savedAt: null, options: {}, rows: ROWS, memo: '', weekendExcluded: null };
+      }
       if (path === '/api/work-presets') return [];
       if (path.startsWith('/api/work-items')) return { items: [], next: null };
       throw new Error('unexpected ' + path);
@@ -68,6 +74,8 @@ import { Today } from '../src/pages/Today';
 const writeText = vi.fn(async () => {});
 beforeEach(() => {
   calls.length = 0;
+  reportGate = null;
+  aiLinked = [];
   vi.mocked(put).mockClear();
   writeText.mockClear();
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -184,4 +192,40 @@ test('search shows results with links that keep the viewed date', async () => {
   fireEvent.change(screen.getByLabelText('검색어'), { target: { value: '팝업' } });
   fireEvent.click(screen.getByText('찾기'));
   await waitFor(() => expect(calls.some((c) => c.startsWith('/api/work-items?q=%ED%8C%9D%EC%97%85'))).toBe(true));
+});
+
+test('after moving to another day, the copy buttons wait for that day report', async () => {
+  navigate('/today?date=2026-12-18', { force: true });
+  render(<Today />);
+  const copy = await screen.findByText(/일일 시트용 복사 \(1줄\)/);
+  await waitFor(() => expect((copy as HTMLButtonElement).disabled).toBe(false));
+  let open = () => {};
+  reportGate = new Promise<void>((r) => (open = r));
+  fireEvent.click(screen.getByLabelText('다음 날'));
+  await waitFor(() => expect((screen.getByText(/일일 시트용 복사/) as HTMLButtonElement).disabled).toBe(true));
+  expect((screen.getByText('비고 복사') as HTMLButtonElement).disabled).toBe(true);
+  reportGate = null;
+  open();
+  await waitFor(() => expect((screen.getByText(/일일 시트용 복사/) as HTMLButtonElement).disabled).toBe(false));
+});
+
+test('an AI task linked to an item not on this day starts with nothing chosen', async () => {
+  aiLinked = [55];
+  navigate('/today?date=2026-12-18', { force: true });
+  render(<Today />);
+  const sel = (await screen.findByLabelText('업무 고르기')) as HTMLSelectElement;
+  expect(sel.value).toBe('');
+  expect((screen.getByText('기록에 보태기') as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByText('업무에 연결') as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('a failed add of an AI line shows the error', async () => {
+  const { ApiError } = await vi.importActual<typeof import('../src/api')>('../src/api');
+  vi.mocked(put).mockRejectedValueOnce(new ApiError(400, '내용이 너무 깁니다'));
+  navigate('/today?date=2026-12-18', { force: true });
+  render(<Today />);
+  const sel = await screen.findByLabelText('업무 고르기');
+  fireEvent.change(sel, { target: { value: '1' } });
+  fireEvent.click(screen.getByText('기록에 보태기'));
+  expect(await screen.findByText('내용이 너무 깁니다')).toBeTruthy();
 });

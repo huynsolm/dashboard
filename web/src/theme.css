@@ -196,6 +196,7 @@ meter { width: 8rem; }
 .report-table textarea { min-width: 16rem; }
 .report-table input[type='number'] { min-width: 4rem; }
 .row-actions { white-space: nowrap; }
+fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 .report-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0; }
 .over { outline: 2px solid var(--danger); }
 
