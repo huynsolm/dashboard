@@ -117,7 +117,7 @@
 | 항목 | 집 PC | 회사 PC |
 |---|---|---|
 | 미리보기 상태(Claude Code / Codex / Antigravity) | 셋 다 추가됨(고친 설치 스크립트 bec6473로 설치) | (미확인) |
-| 최근 이벤트가 뜬 도구 | Claude Code CLI, Codex CLI. **데스크톱 앱(Claude Code·Codex)에서 한 작업은 이벤트 없음.** Antigravity IDE 2.10.0(VSCode OSS 1.107.0)도 이벤트 없음, `agent.log` 없음(hook이 불리지 않음) | (미확인) |
+| 최근 이벤트가 뜬 도구 | Claude Code CLI, Codex CLI. **데스크톱 앱(Claude Code·Codex)에서 한 작업은 이벤트 없음.** Antigravity IDE 2.10.0(VSCode OSS 1.107.0)은 처음엔 이벤트가 없었으나 이후 수집됨 | (미확인) |
 | Antigravity 두 번째 프롬프트 "작업 시작" | (미확인) | (미확인) |
 | Claude Code Esc → "중단" | (미확인) | (미확인) |
 | Codex 승인 창 정상 | `/hooks`에서 SessionStart·UserPromptSubmit·PermissionRequest·Stop 모두 Installed 1·Active 1(별도 신뢰 승인 화면 없음). 이 버전 목록에 SessionEnd 없음 | (미확인) |
@@ -130,4 +130,4 @@
 
 - Windows PowerShell 5.1의 `irm … | iex`는 서버가 charset을 보내지 않으면 설치 스크립트를 UTF-8로 읽지 않는다(한글·BOM 깨짐). 설치 스크립트의 cmd 검사도 `Select-Object -First 1`로 출력을 끊어 종료 코드를 실패로 읽었다. 둘 다 bec6473에서 고침(서버 미배포).
 - hook은 **CLI로 실행할 때만** 수집됐다. Claude Code·Codex 데스크톱 앱으로 한 작업은 이벤트가 오지 않았다. 앱으로 한 작업은 수동 작업으로 등록하거나, 수집할 작업은 CLI로 한다.
-- Antigravity IDE 2.10.0(VSCode OSS 1.107.0, Windows)은 hook을 부르지 않았다. 같은 기반 버전의 hook 미실행 보고가 있다. 화면에서 `biny-ai` 묶음이 보이는지 확인 중.
+- Antigravity IDE 2.10.0(VSCode OSS 1.107.0, Windows)은 설치 직후엔 hook을 부르지 않았지만, 이후 수집됐다(사용자 확인). 설치 뒤 IDE를 완전히 다시 시작해야 하는 것으로 보인다. 1.107.0 기반에서 hook이 안 돈다는 포럼 보고는 이 PC에서는 해당하지 않았다.
