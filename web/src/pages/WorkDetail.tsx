@@ -52,7 +52,7 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
   const entries = [...d.entries].sort((a, b) => (a.date < b.date ? 1 : -1));
 
   return (
-    <div>
+    <div className="work-page">
       <p className="small">
         <a href={`/today?date=${asOf}`} onClick={onInternalClick}>
           ← {dayLabel(asOf)} 오늘 화면

@@ -169,6 +169,12 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; d
 .login h1 { font-size: 1.2rem; }
 
 /* 오늘·보고서 */
+/* office.css의 .card(자리 카드, 가운데 정렬 flex)가 전역이라, 3단계 화면에서는 기본 카드로 되돌린다 */
+.work-page .card {
+  display: block; width: auto; gap: normal; margin: 0 0 1rem; font-size: inherit; line-height: inherit;
+  padding: 0.9rem 1rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
 .spacer { flex: 1; }
 .pre { white-space: pre-wrap; margin: 0.2rem 0 0; }
 .day-title { font-size: 1.15rem; margin: 0; }
@@ -180,6 +186,7 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; d
 .badge.st-done { color: var(--text); font-weight: 600; }
 .entry-editor { margin-top: 0.4rem; }
 meter { width: 8rem; }
+.reports .card-head { justify-content: flex-start; align-items: center; }
 .report-options { display: inline-flex; gap: 0.6rem; flex-wrap: wrap; font-size: 0.9rem; }
 .report-table-wrap { overflow-x: auto; }
 .report-table { border-collapse: collapse; font-size: 0.85rem; min-width: 72rem; }

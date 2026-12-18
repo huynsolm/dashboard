@@ -193,7 +193,7 @@ export function Reports() {
   const weekly = kind === 'weekly' ? (options as WeeklyOptions) : null;
 
   return (
-    <div className="reports">
+    <div className="reports work-page">
       <section className="card">
         <div className="card-head">
           <button className={`btn small${kind === 'daily' ? ' primary' : ''}`} onClick={() => kind !== 'daily' && go('daily', kstToday())}>

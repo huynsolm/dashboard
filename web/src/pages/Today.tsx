@@ -122,7 +122,7 @@ export function Today() {
   const doneCount = entries.filter((e) => e.entry.status === 'done').length;
 
   return (
-    <div className="today">
+    <div className="today work-page">
       <div className="card-head">
         <div className="row">
           <button className="btn small" aria-label="이전 날" onClick={() => go(addDays(date, -1))}>
