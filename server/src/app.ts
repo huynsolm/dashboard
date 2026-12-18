@@ -18,6 +18,7 @@ import { registerLive } from './live/sse.js';
 import { registerBackupRoutes } from './backup/routes.js';
 import { registerSettingsRoutes } from './settingsRoutes.js';
 import { registerWeb } from './web.js';
+import { registerWorkRoutes } from './work/routes.js';
 
 export type AppDeps = { db: Database; config: Config; now?: () => Date; bus?: Bus };
 
@@ -43,6 +44,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     registerOfficeRoutes(app, deps.db, now);
     registerBackupRoutes(app, deps.db, deps.config.backupDir, now);
     registerSettingsRoutes(app, deps.db, deps.config);
+    registerWorkRoutes(app, deps.db, now);
   });
   return app;
 }
