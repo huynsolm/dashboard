@@ -2,19 +2,24 @@ import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Database } from 'better-sqlite3';
-import { getSetting } from '../settings.js';
+import { getSetting, setSetting } from '../settings.js';
 import { kstDate } from '../time.js';
 import { exportJson } from './exportJson.js';
 import { IMPORT_BUSY, importGate, importJson } from './importJson.js';
 
 /** 백업 JSON 최대 크기. 256MB 컨테이너에서 연속으로 불러와도 여유가 남는 값으로 잰다(scripts/import-memory-check.sh). nginx client_max_body_size와 맞춘다. */
 export const IMPORT_BODY_LIMIT = 8 * 1024 * 1024;
+const LAST_EXPORT_BYTES = 'backup.last_export_bytes';
 
 export function registerBackupRoutes(app: FastifyInstance, db: Database, backupDir: string, now: () => Date): void {
   app.get('/api/backup/export', async (_req, reply) => {
     const t = now();
+    const body = JSON.stringify(exportJson(db, t));
+    // 이 크기가 불러오기 한도를 넘으면 설정 화면이 "웹에서 다시 불러올 수 없음"을 알린다
+    setSetting(db, LAST_EXPORT_BYTES, String(Buffer.byteLength(body)));
     reply.header('content-disposition', `attachment; filename="biny-backup-${kstDate(t).replaceAll('-', '')}.json"`);
-    return exportJson(db, t);
+    reply.type('application/json; charset=utf-8');
+    return body;
   });
 
   // 불러오기는 한 번에 하나만. 큰 본문을 읽기(메모리에 올리기) 전에 자리를 잡고, 응답이 끝나거나 요청이 끊기면 푼다.
@@ -42,6 +47,7 @@ export function registerBackupRoutes(app: FastifyInstance, db: Database, backupD
       return {
         devicesRevoked: r.devicesRevoked,
         preImportBackup: r.preImportBackup.split('/').pop(),
+        restoredVersion: r.restoredVersion,
         notice: r.devicesRevoked > 0 ? '보안을 위해 기기 토큰이 모두 폐기되었습니다. 기기를 다시 등록하세요' : null,
       };
     } finally {
@@ -60,6 +66,12 @@ export function registerBackupRoutes(app: FastifyInstance, db: Database, backupD
     } catch {
       files = [];
     }
-    return { last: JSON.parse(getSetting(db, 'backup.last', 'null')), files, importLimitBytes: IMPORT_BODY_LIMIT };
+    const lastExport = Number(getSetting(db, LAST_EXPORT_BYTES, ''));
+    return {
+      last: JSON.parse(getSetting(db, 'backup.last', 'null')),
+      files,
+      importLimitBytes: IMPORT_BODY_LIMIT,
+      lastExportBytes: Number.isFinite(lastExport) && lastExport > 0 ? lastExport : null,
+    };
   });
 }

@@ -1,0 +1,203 @@
+{
+ "version": 1,
+ "exportedAt": "2026-12-16T03:00:00.000Z",
+ "data": {
+  "tools": [
+   {
+    "slug": "claude-code",
+    "name": "Claude Code",
+    "kind": "coding",
+    "auto_collect": 1,
+    "role": "기획·설계·문서",
+    "launch_url": "https://claude.ai/code",
+    "billing_url": null
+   },
+   {
+    "slug": "codex",
+    "name": "Codex",
+    "kind": "coding",
+    "auto_collect": 1,
+    "role": "개발·테스트·코드 리뷰",
+    "launch_url": "https://chatgpt.com/codex",
+    "billing_url": null
+   },
+   {
+    "slug": "antigravity",
+    "name": "Antigravity",
+    "kind": "coding",
+    "auto_collect": 1,
+    "role": "UI/UX·프론트엔드",
+    "launch_url": null,
+    "billing_url": null
+   },
+   {
+    "slug": "gemini",
+    "name": "Gemini",
+    "kind": "chat",
+    "auto_collect": 0,
+    "role": "자료 조사·정보 분석",
+    "launch_url": "https://gemini.google.com",
+    "billing_url": null
+   },
+   {
+    "slug": "chatgpt",
+    "name": "ChatGPT",
+    "kind": "chat",
+    "auto_collect": 0,
+    "role": "아이디어·업무 지원",
+    "launch_url": "https://chatgpt.com",
+    "billing_url": null
+   },
+   {
+    "slug": "hermes",
+    "name": "Hermes",
+    "kind": "server",
+    "auto_collect": 1,
+    "role": "자율 업무·반복 작업",
+    "launch_url": null,
+    "billing_url": null
+   },
+   {
+    "slug": "openclaw",
+    "name": "OpenClaw",
+    "kind": "server",
+    "auto_collect": 1,
+    "role": "업무 자동화·메신저 연동",
+    "launch_url": null,
+    "billing_url": null
+   }
+  ],
+  "projects": [
+   {
+    "id": 1,
+    "name": "프로젝트1",
+    "description": "",
+    "status": "active",
+    "allow_prompt_title": 0,
+    "pinned": 0,
+    "created_at": "2026-12-01T00:00:00Z"
+   }
+  ],
+  "project_remotes": [
+   {
+    "project_id": 1,
+    "remote": "github.com/example/repo"
+   }
+  ],
+  "project_links": [
+   {
+    "id": 1,
+    "project_id": 1,
+    "type": "prod",
+    "label": "운영",
+    "url": "https://example.com",
+    "pinned": 0,
+    "sort": 0
+   }
+  ],
+  "todos": [
+   {
+    "id": 1,
+    "project_id": 1,
+    "title": "할 일",
+    "status": "todo",
+    "start_date": null,
+    "due_date": null,
+    "completed_at": null,
+    "url": null,
+    "created_at": "2026-12-16T03:00:00.000Z"
+   }
+  ],
+  "devices": [
+   {
+    "id": 1,
+    "name": "PC1",
+    "allow_prompt_title": 0,
+    "last_seen_at": "2026-12-16T03:00:00.000Z"
+   }
+  ],
+  "agent_sessions": [
+   {
+    "id": 1,
+    "tool": "claude-code",
+    "external_id": "s1",
+    "device_id": 1,
+    "remote": "github.com/example/repo",
+    "branch": null,
+    "state": "open",
+    "resume_command": "claude --resume s1",
+    "force_new_task": 0,
+    "started_at": "2026-12-16T03:00:00.000Z",
+    "last_event_at": "2026-12-16T03:00:00.000Z",
+    "ended_at": null
+   }
+  ],
+  "tasks": [
+   {
+    "id": 1,
+    "session_id": 1,
+    "tool": "claude-code",
+    "project_id": 1,
+    "remote": "github.com/example/repo",
+    "branch": null,
+    "title": null,
+    "status": "waiting",
+    "source": "hook",
+    "notes": "",
+    "archived": 0,
+    "conflict_notified_at": null,
+    "started_at": "2026-12-16T03:00:00.000Z",
+    "last_event_at": "2026-12-16T03:00:00.000Z",
+    "completed_at": null,
+    "completed_by": null
+   }
+  ],
+  "agent_events": [
+   {
+    "id": 1,
+    "event_uid": "878fb6a6-ac25-44f2-8549-20548d82f826",
+    "session_id": 1,
+    "task_id": null,
+    "event": "SessionStart",
+    "kind": "session_start",
+    "at": "2026-12-16T03:00:00.000Z",
+    "received_at": "2026-12-16T03:00:00.000Z",
+    "detail": null,
+    "device_id": 1
+   },
+   {
+    "id": 2,
+    "event_uid": "d960e1a2-7ce3-4c18-804f-3cd7c0f6cdf7",
+    "session_id": 1,
+    "task_id": 1,
+    "event": "UserPromptSubmit",
+    "kind": "work_start",
+    "at": "2026-12-16T03:00:00.000Z",
+    "received_at": "2026-12-16T03:00:00.000Z",
+    "detail": null,
+    "device_id": 1
+   },
+   {
+    "id": 3,
+    "event_uid": "43c9b006-edc0-4b09-b318-af402eeb08a3",
+    "session_id": 1,
+    "task_id": 1,
+    "event": "Stop",
+    "kind": "waiting",
+    "at": "2026-12-16T03:00:00.000Z",
+    "received_at": "2026-12-16T03:00:00.000Z",
+    "detail": null,
+    "device_id": 1
+   }
+  ],
+  "task_links": [],
+  "task_tags": [],
+  "link_opens": [],
+  "settings": [
+   {
+    "key": "stale_hours",
+    "value": "5"
+   }
+  ]
+ }
+}

@@ -8,7 +8,9 @@ import { sqliteBackup } from '../src/backup/sqliteBackup.js';
 import { createDevice, deviceByToken } from '../src/devices/repo.js';
 import { ingestEvent } from '../src/events/ingest.js';
 import { getSetting } from '../src/settings.js';
+import { readFileSync } from 'node:fs';
 import { authedApp, memDb, mkProject, tmpDir } from './helpers.js';
+import { WORK_TABLES } from '../src/backup/exportJson.js';
 
 const NOW = new Date('2026-12-16T03:00:00Z');
 const count = (db: ReturnType<typeof memDb>, t: string) => (db.prepare(`select count(*) c from ${t}`).get() as { c: number }).c;
@@ -38,7 +40,7 @@ test('export excludes secrets', () => {
   const s = JSON.stringify(file);
   expect(s).not.toMatch(/password_hash|totp_secret|token_hash|biny_sid|argon-hash|TOTPSECRET/);
   expect(s).not.toContain(token);
-  expect(file.version).toBe(1);
+  expect(file.version).toBe(2);
   expect(Object.keys(file.data)).not.toContain('users');
   expect(file.data.devices[0]).toEqual({ id: 1, name: '집 PC', allow_prompt_title: 1, last_seen_at: NOW.toISOString() });
 });
@@ -358,4 +360,122 @@ test('a backup made before 005 restores with no event device', async () => {
   await importJson(db, file, tmpDir(), NOW);
   expect(count(db, 'agent_events')).toBe(3);
   expect(db.prepare('select count(*) c from agent_events where device_id is not null').get()).toEqual({ c: 0 });
+});
+
+// ---- 3단계: 업무 표 ----
+const WNOW = new Date('2026-12-18T03:00:00Z');
+async function workDb() {
+  const a = authedApp({ now: () => WNOW });
+  const id = (await a.call('POST', '/api/work-items', { workType: '팝업 교체', service: '서비스1', tags: ['고객A'], url: 'https://example.com/a', entry: { date: '2026-12-14', status: 'doing', progress: 10, hours: 1.5 } })).json().id;
+  await a.call('PUT', `/api/work-items/${id}/entries/2026-12-15`, { status: 'done', hours: 2 });
+  a.db.prepare("insert into agent_sessions(tool, external_id, state, started_at, last_event_at) values('claude-code', 'w1', 'open', 'x', 'x')").run();
+  a.db.prepare("insert into tasks(id, session_id, tool, status, source, started_at, last_event_at) values(50, (select max(id) from agent_sessions), 'claude-code', 'done', 'hook', 'x', 'x')").run();
+  await a.call('PUT', `/api/work-items/${id}/tasks/50`);
+  await a.call('PUT', '/api/reports/weekly?start=2026-12-14', { options: { detail: 'full', weekend: false }, rows: [], memo: '메모' });
+  return a.db;
+}
+const exported = (db: ReturnType<typeof memDb>) => JSON.parse(JSON.stringify(exportJson(db, NOW)));
+
+test('version 2 round trip keeps work tables', async () => {
+  const src = await workDb();
+  const file = exported(src);
+  expect(file.version).toBe(2);
+  const db = memDb();
+  const r = await importJson(db, file, tmpDir(), NOW);
+  expect(r.restoredVersion).toBe(2);
+  for (const t of WORK_TABLES) expect([t, count(db, t)]).toEqual([t, count(src, t)]);
+  expect(count(db, 'work_entries')).toBe(2);
+  expect(db.prepare('select * from work_items').all()).toEqual(src.prepare('select * from work_items').all());
+});
+
+test('version 1 backup restores and empties work tables', async () => {
+  const db = await workDb();
+  const file = exported(db);
+  file.version = 1;
+  for (const t of WORK_TABLES) delete file.data[t];
+  const r = await importJson(db, file, tmpDir(), NOW);
+  expect(r.restoredVersion).toBe(1);
+  for (const t of WORK_TABLES) expect([t, count(db, t)]).toEqual([t, 0]);
+});
+
+test('a fixed version 1 file from stage 2 restores', async () => {
+  const db = await workDb();
+  const file = JSON.parse(readFileSync(join(__dirname, 'fixtures/backup-v1.json'), 'utf8'));
+  const r = await importJson(db, file, tmpDir(), NOW);
+  expect(r.restoredVersion).toBe(1);
+  expect(count(db, 'projects')).toBe(1);
+  expect(count(db, 'tasks')).toBe(1);
+  for (const t of WORK_TABLES) expect([t, count(db, t)]).toEqual([t, 0]);
+});
+
+test('version 1 backup with any work table key is rejected', async () => {
+  const db = await workDb();
+  const file = exported(db);
+  file.version = 1;
+  for (const t of WORK_TABLES) delete file.data[t];
+  file.data.work_items = [];
+  await expect(importJson(db, file, tmpDir(), NOW)).rejects.toThrow(/형식/);
+  expect(count(db, 'work_items')).toBe(1);
+});
+
+test('version 2 backup missing a work table is rejected', async () => {
+  const db = await workDb();
+  const file = exported(db);
+  delete file.data.reports;
+  await expect(importJson(db, file, tmpDir(), NOW)).rejects.toThrow();
+  for (const bad of [null, [], 'x', { version: '2', data: file.data }, { version: 2, data: [] }, { version: 3, data: file.data }]) {
+    await expect(importJson(db, bad, tmpDir(), NOW)).rejects.toThrow();
+  }
+  expect(count(db, 'reports')).toBe(1);
+});
+
+test('work_items.url must be http(s) on import', async () => {
+  const db = await workDb();
+  const file = exported(db);
+  file.data.work_items[0].url = 'javascript:alert(1)';
+  await expect(importJson(db, file, tmpDir(), NOW)).rejects.toThrow(/http/);
+});
+
+type Mut = (d: Record<string, Record<string, unknown>[]>) => void;
+test.each<[string, Mut]>([
+  ['work_entries.date 2026-02-30', (d) => { d.work_entries[0].date = '2026-02-30'; }],
+  ['work_entries.hours 1.234', (d) => { d.work_entries[0].hours = 1.234; }],
+  ['work_entries.progress 1.5', (d) => { d.work_entries[0].progress = 1.5; }],
+  ['work_entries done progress 90', (d) => { d.work_entries[1].progress = 90; }],
+  ['work_items due_date before start_date', (d) => { d.work_items[0].start_date = '2026-12-10'; d.work_items[0].due_date = '2026-12-09'; }],
+  ['work_items.start_date 2026-13-01', (d) => { d.work_items[0].start_date = '2026-13-01'; }],
+  ['reports weekly period_start on Tuesday', (d) => { d.reports[0].period_start = '2026-12-15'; d.reports[0].period_end = '2026-12-19'; }],
+  ['reports memo 5001 chars', (d) => { d.reports[0].memo = 'x'.repeat(5001); }],
+  ['work_item_tags 11 tags on one item', (d) => { for (let i = 0; i < 10; i++) d.work_item_tags.push({ work_item_id: 1, tag: `t${i}`, position: i + 1 }); }],
+  ['reports weekly weekend true but period_end Friday', (d) => { d.reports[0].options_json = JSON.stringify({ detail: 'full', weekend: true }); }],
+  ['reports weekly weekend false but period_end Sunday', (d) => { d.reports[0].period_end = '2026-12-20'; }],
+  ['reports rows_json not json', (d) => { d.reports[0].rows_json = 'not json'; }],
+  ['reports daily options with detail', (d) => { d.reports[0].kind = 'daily'; d.reports[0].period_end = '2026-12-14'; d.reports[0].options_json = '{"detail":"full"}'; }],
+  ['reports weekly hours 169', (d) => { d.reports[0].rows_json = JSON.stringify([{ service: 'a', category: '', workClass: '', workType: 'b', detail: '', startDate: null, dueDate: null, progress: null, doneDate: null, hours: 169, note: '', source: { workItemIds: [], entryIds: [] } }]); }],
+])('bad work data in a backup is 400 and the DB stays as it was: %s', async (_n, mutate) => {
+  const db = await workDb();
+  const before = db.prepare('select * from work_entries').all();
+  const file = exported(db);
+  mutate(file.data);
+  await expect(importJson(db, file, tmpDir(), NOW)).rejects.toThrow();
+  expect(db.prepare('select * from work_entries').all()).toEqual(before);
+  expect(count(db, 'reports')).toBe(1);
+});
+
+test('activity_date is recomputed on import', async () => {
+  const db = await workDb();
+  const file = exported(db);
+  file.data.work_items[0].activity_date = '2000-01-01';
+  await importJson(db, file, tmpDir(), NOW);
+  expect(db.prepare('select activity_date a from work_items').get()).toEqual({ a: '2026-12-15' });
+});
+
+test('export records its byte size for the status endpoint', async () => {
+  const { app, call } = authedApp();
+  const r = await call('GET', '/api/backup/export');
+  expect(r.statusCode).toBe(200);
+  const s = (await call('GET', '/api/backup/status')).json();
+  expect(s.lastExportBytes).toBe(Buffer.byteLength(r.body));
+  expect(JSON.parse(r.body).data.settings.find((x: { key: string }) => x.key === 'backup.last_export_bytes')).toBeUndefined();
+  await app.close();
 });

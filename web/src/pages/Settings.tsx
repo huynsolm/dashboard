@@ -146,18 +146,32 @@ function Devices() {
 }
 
 function Backup() {
-  const [status, setStatus] = useState<{ last: { at: string; ok: boolean; file?: string; error?: string } | null; files: { name: string; size: number }[]; importLimitBytes?: number } | null>(null);
+  const [status, setStatus] = useState<{
+    last: { at: string; ok: boolean; file?: string; error?: string } | null;
+    files: { name: string; size: number }[];
+    importLimitBytes?: number;
+    lastExportBytes?: number | null;
+  } | null>(null);
   const [msg, setMsg] = useState('');
-  const load = () => get<NonNullable<typeof status>>('/api/backup/status').then(setStatus);
+  const load = () => get<NonNullable<typeof status>>('/api/backup/status').then(setStatus).catch(() => {});
   useEffect(() => {
     load();
+    // 내보내기는 일반 다운로드라 끝난 시점을 모른다. 창으로 돌아오면 크기 경고를 다시 확인한다.
+    const onFocus = () => load();
+    addEventListener('focus', onFocus);
+    return () => removeEventListener('focus', onFocus);
   }, []);
+  const exportTooBig = status?.lastExportBytes && status.importLimitBytes && status.lastExportBytes > status.importLimitBytes ? status.lastExportBytes : null;
   const importFile = async (file: File) => {
     const tooBig = importSizeProblem(file.size, status?.importLimitBytes);
     if (tooBig) return setMsg(tooBig);
-    if (!confirm('지금 데이터를 백업 파일 내용으로 바꿉니다. 바꾸기 전 상태는 서버에 자동 저장됩니다. 계속할까요?')) return;
     try {
       const body = JSON.parse(await file.text());
+      const old = body && typeof body === 'object' && (body as { version?: unknown }).version === 1;
+      const question = old
+        ? '예전 백업이라 업무 기록이 없습니다. 복원하면 지금의 업무 기록과 보고서가 모두 지워집니다. 바꾸기 전 상태는 서버에 자동 저장됩니다. 계속할까요?'
+        : '지금 데이터를 백업 파일 내용으로 바꿉니다. 바꾸기 전 상태는 서버에 자동 저장됩니다. 계속할까요?';
+      if (!confirm(question)) return;
       const r = await post<{ devicesRevoked: number; notice: string | null; preImportBackup: string }>('/api/backup/import', body);
       setMsg(`불러왔습니다. 이전 상태: ${r.preImportBackup}${r.notice ? ` · ${r.notice}` : ''}`);
       load();
@@ -174,7 +188,7 @@ function Backup() {
         <span className="muted"> · 매일 03:00, 14일 보관</span>
       </p>
       <div className="row wrap">
-        <a className="btn small" href="/api/backup/export" download>
+        <a className="btn small" href="/api/backup/export" download onClick={() => setTimeout(load, 2000)}>
           JSON 내보내기
         </a>
         <label className="btn small">
@@ -190,6 +204,11 @@ function Backup() {
         내보내기에는 비밀번호·2단계 인증·기기 토큰이 들어가지 않습니다.
         {status?.importLimitBytes ? ` 불러오기는 ${Math.round(status.importLimitBytes / 1048576)}MB까지이며, 더 크면 서버의 SQLite 백업으로 복원합니다.` : ''}
       </p>
+      {exportTooBig && (
+        <p className="notice">
+          마지막 백업 파일({(exportTooBig / 1048576).toFixed(1)}MB)은 웹에서 다시 불러올 수 없습니다. 서버 DB 백업으로 복구하세요(배포 안내서 '복원').
+        </p>
+      )}
       {msg && <p className="notice">{msg}</p>}
     </section>
   );

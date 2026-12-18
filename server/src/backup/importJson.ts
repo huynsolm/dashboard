@@ -6,13 +6,17 @@ import { HttpUrlSchema } from '../links.js';
 import { normalizeRemote } from '../projects/remote.js';
 import { resumeCommandFor } from '../tasks/resume.js';
 import { seedTools } from '../tools/seed.js';
-import { IMPORT_ORDER, INTERNAL_SETTINGS, type TableName } from './exportJson.js';
+import { IMPORT_ORDER, INTERNAL_SETTINGS, WORK_TABLES, type TableName } from './exportJson.js';
+import { KstDaySchema } from '../work/dates.js';
+import { LIMITS, WorkRowSchemas, type WorkTable } from '../work/rows.js';
+import { isMonday, optionsSchema, reportEnd, reportRowsSchema, REPORT_LIMITS, type ReportOptions } from '../work/report.js';
+import { refreshActivity } from '../work/repo.js';
 import { sqliteBackup } from './sqliteBackup.js';
 
 // 겉 구조만 zod로 본다. 행은 z.unknown()이라 복사되지 않고(받은 객체 그대로) 아래 checkRow에서 하나씩 검사한다.
 // 행까지 zod로 검사하면 20MB 파일의 모든 행이 한 벌 더 만들어져 메모리가 그만큼 늘어난다.
 const BackupSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   exportedAt: z.string().optional(),
   data: z.object(Object.fromEntries(IMPORT_ORDER.map((t) => [t, z.array(z.unknown())])) as Record<TableName, z.ZodArray<z.ZodUnknown>>),
 });
@@ -28,6 +32,7 @@ function checkRow(t: TableName, row: unknown): asserts row is Record<string, unk
 
 // 주소 칸: 화면이 <a href>로 쓰므로 http(s)만 받는다
 const URL_COLUMNS: Partial<Record<TableName, { col: string; nullable: boolean }[]>> = {
+  work_items: [{ col: 'url', nullable: true }],
   project_links: [{ col: 'url', nullable: false }],
   task_links: [{ col: 'url', nullable: false }],
   todos: [{ col: 'url', nullable: true }],
@@ -65,10 +70,60 @@ function sanitizeRow(t: TableName, row: Record<string, unknown>): void {
   if (t === 'settings' && typeof row.key === 'string' && URL_SETTINGS.has(row.key) && !HttpUrlSchema.safeParse(row.value).success) {
     throw new Error(`settings.${row.key}: http(s) 주소가 아닙니다`);
   }
+  if (t in WorkRowSchemas && !WorkRowSchemas[t as WorkTable].safeParse(row).success) throw new Error(`${t}: 값이 올바르지 않습니다(id ${String(row.id ?? row.work_item_id)})`);
+  if (t === 'reports') checkReport(row);
   if (t === 'agent_sessions') {
     // 사용자가 터미널에 붙여 넣는 명령이므로 파일 값을 믿지 않고 서버에서 다시 만든다
     row.resume_command = typeof row.tool === 'string' && typeof row.external_id === 'string' ? resumeCommandFor(row.tool, row.external_id) : null;
   }
+}
+
+/** 보고서 저장본: 기간·옵션·줄 모양을 저장 API와 같은 규칙으로 본다 */
+function checkReport(row: Record<string, unknown>): void {
+  const kind = row.kind;
+  if (kind !== 'daily' && kind !== 'weekly') throw new Error('reports.kind가 올바르지 않습니다');
+  const start = row.period_start;
+  if (!KstDaySchema.safeParse(start).success || (kind === 'weekly' && !isMonday(start as string))) throw new Error('reports.period_start가 올바르지 않습니다');
+  if (typeof row.memo !== 'string' || row.memo.length > REPORT_LIMITS.memo) throw new Error('reports.memo가 너무 깁니다');
+  if (typeof row.saved_at !== 'string') throw new Error('reports.saved_at가 올바르지 않습니다');
+  let options: unknown;
+  let rows: unknown;
+  try {
+    options = JSON.parse(String(row.options_json));
+    rows = JSON.parse(String(row.rows_json));
+  } catch {
+    throw new Error('reports: 저장된 내용이 JSON이 아닙니다');
+  }
+  if (!optionsSchema(kind).safeParse(options).success) throw new Error('reports.options_json이 올바르지 않습니다');
+  if (!reportRowsSchema(kind).safeParse(rows).success) throw new Error('reports.rows_json이 올바르지 않습니다');
+  if (row.period_end !== reportEnd(kind, start as string, options as ReportOptions)) throw new Error('보고서 기간과 옵션이 일치하지 않습니다');
+}
+
+/** 업무당 태그 수 */
+function checkTagCounts(tags: Record<string, unknown>[]): void {
+  const n = new Map<unknown, number>();
+  for (const r of tags) {
+    const c = (n.get(r.work_item_id) ?? 0) + 1;
+    if (c > LIMITS.tags) throw new Error('work_item_tags: 업무당 태그가 너무 많습니다');
+    n.set(r.work_item_id, c);
+  }
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * 버전 확인과 예전 형식 정리(BackupSchema 전에, 받은 원래 키로).
+ * version 1은 기존 13개 표만 있어야 하고, 새 표를 빈 배열로 채워 version 2 모양으로 바꾼다.
+ */
+function normalizeVersion(file: unknown): { file: unknown; restoredVersion: 1 | 2 } {
+  if (!isPlainObject(file) || (file.version !== 1 && file.version !== 2) || !isPlainObject(file.data)) {
+    throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다');
+  }
+  if (file.version === 2) return { file, restoredVersion: 2 };
+  const data = file.data;
+  if (WORK_TABLES.some((t) => t in data)) throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다(예전 백업에 새 표가 있습니다)');
+  for (const t of WORK_TABLES) data[t] = [];
+  return { file: { ...file, version: 2 }, restoredVersion: 1 };
 }
 
 const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(', ');
@@ -101,6 +156,7 @@ function applyRows(db: Database, rows: Record<TableName, Record<string, unknown>
           insertFor(t, cols).run(...cols.map((c) => row[c]));
         }
       }
+      refreshActivity(db); // 파일의 activity_date는 믿지 않고 기록에서 다시 계산
       const fk = db.pragma('foreign_key_check') as unknown[];
       if (fk.length) throw new Error('참조 관계가 맞지 않습니다');
       seedTools(db);
@@ -126,11 +182,12 @@ export const importGate = {
 };
 export const IMPORT_BUSY = '다른 백업 불러오기가 진행 중입니다. 끝난 뒤 다시 시도하세요.';
 
-export async function importJson(db: Database, file: unknown, backupDir: string, now: Date): Promise<{ preImportBackup: string; devicesRevoked: number }> {
+export async function importJson(db: Database, file: unknown, backupDir: string, now: Date): Promise<{ preImportBackup: string; devicesRevoked: number; restoredVersion: 1 | 2 }> {
   if (importing) throw new HttpError(409, IMPORT_BUSY);
   importing = true;
   try {
-    const parsed = BackupSchema.safeParse(file);
+    const norm = normalizeVersion(file);
+    const parsed = BackupSchema.safeParse(norm.file);
     if (!parsed.success) throw new HttpError(400, '백업 파일 형식이 올바르지 않습니다');
     const rows = parsed.data.data as Record<TableName, Record<string, unknown>[]>; // 받은 행 객체 그대로다. 제자리에서 검사·정리한다
 
@@ -147,6 +204,7 @@ export async function importJson(db: Database, file: unknown, backupDir: string,
           sanitizeRow(t, row);
         }
       }
+      checkTagCounts(rows.work_item_tags);
       rows.settings = rows.settings.filter((r) => !INTERNAL_SETTINGS.has(String(r.key)));
     } catch (e) {
       throw new HttpError(400, `백업 파일을 불러오지 못했습니다: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
@@ -165,7 +223,7 @@ export async function importJson(db: Database, file: unknown, backupDir: string,
       }
       throw e;
     }
-    return { preImportBackup, devicesRevoked: rows.devices.length };
+    return { preImportBackup, devicesRevoked: rows.devices.length, restoredVersion: norm.restoredVersion };
   } finally {
     importing = false;
   }
