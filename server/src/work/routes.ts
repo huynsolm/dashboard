@@ -7,6 +7,7 @@ import { getSetting, setSetting } from '../settings.js';
 import { kstDate } from '../time.js';
 import { KstDaySchema } from './dates.js';
 import { stateAt } from './state.js';
+import { REPORT_LIMITS, dailyRows, isMonday, optionsSchema, reportEnd, reportRowsSchema, weekendOf, weeklyRows, type ReportKind, type ReportOptions, type WeeklyOptions } from './report.js';
 import { ENTRY_STATUS, HOURS, LIMITS, PRESET_KIND, PROGRESS, presetLabelMax } from './rows.js';
 import {
   addPresets,
@@ -349,5 +350,58 @@ export function registerWorkRoutes(app: FastifyInstance, db: Database, now: () =
     const date = q.date ?? kstDate(now());
     return aiActivity(db, date, q.cursor ? { at: q.cursor.a, id: q.cursor.id } : null);
   });
-}
 
+  // ---- 보고서 ----
+  const Kind = z.object({ kind: z.enum(['daily', 'weekly']) });
+  const startOf = (kind: ReportKind, query: unknown): string => {
+    const { start } = parse(z.object({ start: KstDaySchema }).passthrough(), query);
+    if (kind === 'weekly' && !isMonday(start)) throw new HttpError(400, '주간 보고서는 월요일부터 시작합니다');
+    return start;
+  };
+  type SavedRow = { period_end: string; options_json: string; rows_json: string; memo: string; saved_at: string };
+
+  app.get('/api/reports/:kind', async (req) => {
+    const { kind } = parse(Kind, req.params);
+    const start = startOf(kind, req.query);
+    const q = parse(
+      z.object({ detail: z.enum(['full', 'brief']).optional(), weekend: z.enum(['true', 'false', '1', '0']).optional(), draft: z.enum(['1', 'true']).optional() }).passthrough(),
+      req.query,
+    );
+    const saved = db.prepare('select period_end, options_json, rows_json, memo, saved_at from reports where kind = ? and period_start = ?').get(kind, start) as SavedRow | undefined;
+    if (saved && !q.draft) {
+      let options: ReportOptions;
+      let rows;
+      try {
+        options = optionsSchema(kind).parse(JSON.parse(saved.options_json)) as ReportOptions;
+        rows = reportRowsSchema(kind).parse(JSON.parse(saved.rows_json));
+      } catch {
+        throw new HttpError(400, '저장된 보고서를 읽을 수 없습니다');
+      }
+      const weekendExcluded = kind === 'weekly' && !(options as WeeklyOptions).weekend ? weekendOf(db, start) : null;
+      return { kind, start, end: saved.period_end, saved: true, savedAt: saved.saved_at, options, rows, memo: saved.memo, weekendExcluded };
+    }
+    if (kind === 'daily') {
+      return { kind, start, end: start, saved: false, savedAt: saved?.saved_at ?? null, options: {}, rows: dailyRows(db, start), memo: '', weekendExcluded: null };
+    }
+    const options: WeeklyOptions = { detail: q.detail ?? 'full', weekend: q.weekend === 'true' || q.weekend === '1' };
+    const w = weeklyRows(db, start, options);
+    return { kind, start, end: reportEnd(kind, start, options), saved: false, savedAt: saved?.saved_at ?? null, options, rows: w.rows, memo: '', weekendExcluded: w.weekendExcluded };
+  });
+
+  app.put('/api/reports/:kind', { bodyLimit: REPORT_LIMITS.bodyBytes }, async (req) => {
+    const { kind } = parse(Kind, req.params);
+    const start = startOf(kind, req.query);
+    const b = parse(
+      z.object({ options: optionsSchema(kind), rows: reportRowsSchema(kind), memo: z.string().max(REPORT_LIMITS.memo) }),
+      req.body,
+    );
+    const savedAt = now().toISOString();
+    const options = b.options as ReportOptions;
+    db.prepare(
+      `insert into reports(kind, period_start, period_end, options_json, rows_json, memo, saved_at) values(?, ?, ?, ?, ?, ?, ?)
+       on conflict(kind, period_start) do update set period_end = excluded.period_end, options_json = excluded.options_json,
+         rows_json = excluded.rows_json, memo = excluded.memo, saved_at = excluded.saved_at`,
+    ).run(kind, start, reportEnd(kind, start, options), JSON.stringify(options), JSON.stringify(b.rows), b.memo, savedAt);
+    return { savedAt };
+  });
+}
