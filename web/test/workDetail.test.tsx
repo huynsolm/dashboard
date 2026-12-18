@@ -72,15 +72,19 @@ test('reopening opens the editor with the reloaded progress', async () => {
   await waitFor(() => expect((screen.getByLabelText('진척도') as HTMLInputElement).value).toBe('40'));
 });
 
-test('reopening while the editor for that day is open starts the editor from the reopened entry', async () => {
+test('done and reopen are disabled while that day editor is open, so typed text is not lost', async () => {
   next = async () => detail(entry({ status: 'done', progress: 100 }));
   render(<WorkDetail id={1} asOf="2026-12-18" />);
   fireEvent.click(await screen.findByLabelText('기록 고치기'));
-  expect((screen.getByLabelText('진척도') as HTMLInputElement).disabled).toBe(true); // 완료라 100 고정
-  next = async () => detail(entry({ status: 'doing', progress: 40 }));
-  fireEvent.click(screen.getByText(/다시 열기/));
-  await waitFor(() => expect((screen.getByLabelText('진척도') as HTMLInputElement).value).toBe('40'));
-  expect((screen.getByLabelText('진척도') as HTMLInputElement).disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText('내용'), { target: { value: '입력 중' } });
+  const reopen = screen.getByRole('button', { name: /다시 열기/ }) as HTMLButtonElement;
+  expect(reopen.disabled).toBe(true);
+  fireEvent.click(reopen);
+  expect((screen.getByLabelText('내용') as HTMLTextAreaElement).value).toBe('입력 중');
+  expect(screen.getByText(/편집 중인 기록을 저장하거나 닫은 뒤/)).toBeTruthy();
+  // 편집기를 닫으면 다시 쓸 수 있다
+  fireEvent.click(screen.getByLabelText('기록 고치기'));
+  expect((screen.getByRole('button', { name: /다시 열기/ }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 test('reopening does not open the editor when the reload fails', async () => {

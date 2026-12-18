@@ -269,3 +269,17 @@ test('a failed "more" from the previous day does not show its error on the new d
   await act(async () => fail(new ApiError(500, '지난 날짜 오류')));
   expect(screen.queryByText('지난 날짜 오류')).toBeNull();
 });
+
+test('a failed day load from the previous day does not show its error on the new day', async () => {
+  navigate('/today?date=2026-12-18', { force: true });
+  render(<Today />);
+  await screen.findByText(/일일 시트용 복사/);
+  const { ApiError } = await vi.importActual<typeof import('../src/api')>('../src/api');
+  let fail = (_e: unknown) => {};
+  vi.mocked(get).mockImplementationOnce(() => new Promise((_r, rej) => (fail = rej)));
+  await act(async () => liveLoad?.()); // 12/18 다시 받기(늦게 실패)
+  fireEvent.click(screen.getByLabelText('다음 날'));
+  await waitFor(() => expect(calls).toContain('/api/today?date=2026-12-19'));
+  await act(async () => fail(new ApiError(500, '지난 날짜 조회 오류')));
+  expect(screen.queryByText('지난 날짜 조회 오류')).toBeNull();
+});

@@ -48,7 +48,7 @@ export function Today() {
         setPendingNext(t.pendingNext);
         setMorePending([]);
       })
-      .catch((e) => setMsg(e instanceof Error ? e.message : '불러오지 못했습니다'));
+      .catch((e) => d === dateRef.current && setMsg(e instanceof Error ? e.message : '불러오지 못했습니다'));
     get<{ tasks: AiTask[]; next: string | null }>(`/api/ai-activity?date=${d}`)
       .then((r) => {
         if (d !== dateRef.current) return;

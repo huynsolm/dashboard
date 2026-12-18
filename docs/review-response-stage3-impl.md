@@ -40,3 +40,14 @@
 | P3I-R-02 저장 중 떠났다가 같은 기간으로 돌아옴 | 저장 시점의 조회 순번도 기억해, 새로 받은 화면이면 저장 응답을 적용하지 않고(오류 문구도) 고친 내용이 없으면 저장본을 다시 받음 | `a save answer that arrives after leaving and coming back to the same period…` |
 | P3I-R-03 AI 목록이 업무 목록보다 먼저 옴 | 사용자가 고르기 전에는 매번 지금 목록에서 연결 업무를 기본값으로 계산. 직접 고르거나 비우면 그 값을 유지 | `an AI task linked to an item on this day is chosen even when the day list arrives after the AI list` |
 | P3I-R-04 지난 날짜 더 보기 오류가 새 날짜에 표시 | 오류도 요청 날짜를 확인하고, 날짜가 바뀌면 안내 문구를 비움 | `a failed "more" from the previous day does not show its error on the new day` |
+
+## 최종 확인 후 추가 수정 (62d2e92 → 이 개정)
+
+최종 확인: R-01~R-04 모두 반영됨(Codex·Antigravity). 새 지적 2건을 반영했습니다.
+
+| 지적 | 반영 | 확인 테스트 |
+|---|---|---|
+| Codex P3I-F-01 (중간) 편집기를 먼저 닫아 저장하지 않은 입력이 사라짐 | 그날 기록 편집기가 열려 있는 동안 상단 [완료]·[다시 열기]를 막고 "편집 중인 기록을 저장하거나 닫은 뒤…" 안내. 편집기를 닫으면 다시 쓸 수 있음. 먼저 닫는 코드는 지움 | `done and reopen are disabled while that day editor is open, so typed text is not lost` (R-01의 "편집기가 열린 채 다시 열기" 테스트를 대체) |
+| Antigravity P3I-F-01 (낮음) 지난 날짜 `/api/today` 오류가 새 날짜에 표시 | 그날 목록 조회 오류도 요청 날짜를 확인 | `a failed day load from the previous day does not show its error on the new day` |
+
+서버 테스트 427개, 웹 테스트 206개 통과, `npm run build` 성공.

@@ -42,9 +42,9 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
   if (missing) return <p className="pad">업무를 찾을 수 없습니다.</p>;
   if (!d) return loadErr ? <p className="pad error-text">{loadErr}</p> : null;
   const { item, state } = d;
+  // 그날 기록을 고치는 중에는 완료·다시 열기를 막는다(입력 중인 내용이 사라지거나 예전 값으로 덮어쓰지 않게)
+  const dayEditing = editing === asOf;
   const act = async (status: 'done' | 'doing') => {
-    // 그날 편집기가 열려 있으면 먼저 닫는다: 예전 값(완료 100%)이 남은 편집기로 다시 덮어쓰지 않게
-    if (editing === asOf) setEditing(null);
     try {
       await put(`/api/work-items/${id}/entries/${asOf}`, { status });
       const ok = await load();
@@ -104,14 +104,15 @@ export function WorkDetail({ id, asOf }: { id: number; asOf: string }) {
         {loadErr && <p className="error-text">{loadErr}</p>}
         <div className="row wrap">
           {state.status !== 'done' ? (
-            <button className="btn small primary" onClick={() => act('done')}>
+            <button className="btn small primary" disabled={dayEditing} onClick={() => act('done')}>
               완료 ({dayLabel(asOf)})
             </button>
           ) : (
-            <button className="btn small" onClick={() => act('doing')}>
+            <button className="btn small" disabled={dayEditing} onClick={() => act('doing')}>
               다시 열기 ({dayLabel(asOf)})
             </button>
           )}
+          {dayEditing && <span className="muted small">편집 중인 기록을 저장하거나 닫은 뒤 완료·다시 열기를 쓸 수 있습니다.</span>}
           <button className="btn small" onClick={() => setEdit((v) => !v)}>
             고치기
           </button>
