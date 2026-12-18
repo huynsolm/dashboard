@@ -116,12 +116,18 @@
 
 | 항목 | 집 PC | 회사 PC |
 |---|---|---|
-| 미리보기 상태(Claude Code / Codex / Antigravity) | (미확인) | (미확인) |
-| 최근 이벤트가 뜬 도구 | (미확인) | (미확인) |
+| 미리보기 상태(Claude Code / Codex / Antigravity) | 셋 다 추가됨(고친 설치 스크립트 bec6473로 설치) | (미확인) |
+| 최근 이벤트가 뜬 도구 | Claude Code CLI, Codex CLI. **데스크톱 앱(Claude Code·Codex)에서 한 작업은 이벤트 없음.** Antigravity IDE 2.10.0(VSCode OSS 1.107.0)도 이벤트 없음, `agent.log` 없음(hook이 불리지 않음) | (미확인) |
 | Antigravity 두 번째 프롬프트 "작업 시작" | (미확인) | (미확인) |
 | Claude Code Esc → "중단" | (미확인) | (미확인) |
-| Codex 승인 창 정상 | (미확인) | (미확인) |
+| Codex 승인 창 정상 | `/hooks`에서 SessionStart·UserPromptSubmit·PermissionRequest·Stop 모두 Installed 1·Active 1(별도 신뢰 승인 화면 없음). 이 버전 목록에 SessionEnd 없음 | (미확인) |
 | 체감 속도 | (미확인) | (미확인) |
 | 재시작 / 재부팅 뒤 이벤트 | (미확인) | (미확인) |
 | `codex --version` | (미확인) | (미확인) |
 | 제거 후 `--verify-uninstall` | (미확인) | (미확인) |
+
+### 집 PC 현장 확인에서 알게 된 것 (2026-12-18)
+
+- Windows PowerShell 5.1의 `irm … | iex`는 서버가 charset을 보내지 않으면 설치 스크립트를 UTF-8로 읽지 않는다(한글·BOM 깨짐). 설치 스크립트의 cmd 검사도 `Select-Object -First 1`로 출력을 끊어 종료 코드를 실패로 읽었다. 둘 다 bec6473에서 고침(서버 미배포).
+- hook은 **CLI로 실행할 때만** 수집됐다. Claude Code·Codex 데스크톱 앱으로 한 작업은 이벤트가 오지 않았다. 앱으로 한 작업은 수동 작업으로 등록하거나, 수집할 작업은 CLI로 한다.
+- Antigravity IDE 2.10.0(VSCode OSS 1.107.0, Windows)은 hook을 부르지 않았다. 같은 기반 버전의 hook 미실행 보고가 있다. 화면에서 `biny-ai` 묶음이 보이는지 확인 중.
