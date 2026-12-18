@@ -119,7 +119,7 @@ T=$(date +%Y%m%d-%H%M%S); echo "$T" > update-2.stamp
 ss -tlnp | awk 'NR>1{print $4}' | sort -u > ports-before-2.txt
 ps -eo user,comm,args | grep -Ei 'hermes|openclaw' | grep -v grep | awk '{print $1, $2}' | sort > procs-before-2.txt
 docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort > containers-before-2.txt
-docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-before-2.txt
+docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{with index .State "Health"}}{{.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-before-2.txt
 while read -r h; do printf '%s %s\n' "$h" "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/")"; done < sites.txt > sites-before-2.txt
 wc -l < sites.txt
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
@@ -256,7 +256,7 @@ docker logs --tail 200 biny-ai 2>&1 | grep -iE 'error|warn|migrat|fail' | sed -E
 `.env`는 이미 새 버전으로 바뀐 상태다. 먼저 컨테이너 상태만 읽는다. 아무것도 바꾸지 않는다.
 
 ```bash
-docker inspect --format '{{.Config.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' biny-ai 2>/dev/null || echo "biny-ai 컨테이너 없음"
+docker inspect --format '{{.Config.Image}} {{.State.Status}} {{with index .State "Health"}}{{.Status}}{{else}}-{{end}}' biny-ai 2>/dev/null || echo "biny-ai 컨테이너 없음"
 curl -fsS -m 5 http://127.0.0.1:3080/api/health; echo
 ```
 
@@ -312,7 +312,7 @@ cd /root/biny-ai-predeploy
 ss -tlnp | awk 'NR>1{print $4}' | sort -u > ports-after-2.txt
 ps -eo user,comm,args | grep -Ei 'hermes|openclaw' | grep -v grep | awk '{print $1, $2}' | sort > procs-after-2.txt
 docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort > containers-after-2.txt
-docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-after-2.txt
+docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{with index .State "Health"}}{{.Status}}{{else}}-{{end}}' | grep -v '^/biny-ai ' | sort > containers-detail-after-2.txt
 while read -r h; do printf '%s %s\n' "$h" "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/")"; done < sites.txt > sites-after-2.txt
 for k in ports procs containers containers-detail sites; do cmp -s $k-before-2.txt $k-after-2.txt && echo "$k 같음" || echo "$k 다름"; done
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' biny-ai
