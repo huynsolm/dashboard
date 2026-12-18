@@ -36,6 +36,8 @@ export function registerWeb(app: FastifyInstance, dir: string): void {
       wildcard: true,
       index: false,
       setHeaders: (res, path) => {
+        // Windows PowerShell 5.1의 `irm | iex`는 charset이 없으면 UTF-8로 읽지 않는다(한글·BOM이 깨짐)
+        if (path.endsWith('.ps1')) res.header('content-type', 'text/plain; charset=utf-8');
         if (path.startsWith(assetsDir)) res.header('cache-control', 'public, max-age=31536000, immutable');
         else if (path.startsWith(fontsDir)) res.header('cache-control', 'public, max-age=604800');
       },

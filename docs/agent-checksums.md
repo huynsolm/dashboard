@@ -12,7 +12,7 @@ irm https://ai.biny.cloud/agent/install.ps1 -OutFile $env:TEMP\biny-install.ps1;
 
 `c143a8be1f59d5a81f64d792328c8c2743f49d98cf5c8319fbc36899b5ab77dd`  aidash-report.cjs
 
-`110a06e93d93f690ef9982d0219937bebf4dfa86a07fce626fa19440c280f4a6`  install.ps1
+`aad8b44a0f420c235c2fe6ec751c7e27351c37e762393a3b99c06df941bdb4b5`  install.ps1
 
 `09daced687251f52db370d05a7323cb1ca19407dc37bac24de47ef370823dd22`  uninstall.ps1
 

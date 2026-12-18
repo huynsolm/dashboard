@@ -42,14 +42,17 @@ try {
   # 1. Node.js 18 이상과 git 확인. PowerShell과 cmd(도구가 hook을 부르는 방식) 양쪽에서 본다.
   $nodeVersion = $null
   if (Get-Command node -ErrorAction SilentlyContinue) {
-    $nodeVersion = [string](Invoke-Native { node -v } | Select-Object -First 1)
+    # 출력을 다 받은 뒤 첫 줄을 고른다. 파이프에서 -First로 끊으면 $LASTEXITCODE가 갱신되지 않을 수 있다
+    $out = @(Invoke-Native { node -v })
+    $nodeVersion = [string]($out | Select-Object -First 1)
     if ($LASTEXITCODE -ne 0) { $nodeVersion = $null }
   }
   if (-not ($nodeVersion -match '^v(\d+)\.') -or [int]$Matches[1] -lt 18) {
     Write-Host 'Node.js 18 이상이 필요합니다. https://nodejs.org 에서 설치한 뒤 다시 실행하세요.'
     return
   }
-  $cmdNodeVersion = [string](Invoke-Native { cmd /c node -v } | Select-Object -First 1)
+  $out = @(Invoke-Native { cmd /c node -v })
+  $cmdNodeVersion = [string]($out | Select-Object -First 1)
   if ($LASTEXITCODE -ne 0 -or -not ($cmdNodeVersion -match '^v(\d+)\.') -or [int]$Matches[1] -lt 18) {
     Write-Host 'cmd에서 node를 찾지 못했습니다. Node.js를 PATH에 추가한 뒤 다시 실행하세요.'
     return

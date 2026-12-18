@@ -121,3 +121,9 @@ test('install.ps1 restores the old config.json unless the new one was verified',
   expect(fin).toContain('-not $configVerified');
   expect(fin).toContain('[IO.File]::Move($configOld, $configPath)');
 });
+
+// Select-Object -First가 외부 명령을 끝나기 전에 끊으면 $LASTEXITCODE가 갱신되지 않아(Invoke-Native가 1로 시작)
+// cmd /c node -v처럼 늦게 끝나는 명령이 실패로 보인다. 출력을 다 받은 뒤 첫 줄을 고른다.
+test('install.ps1 never cuts a native command short before reading its exit code', () => {
+  for (const f of ['install.ps1', 'uninstall.ps1']) expect(text(f), f).not.toMatch(/Invoke-Native\s*\{[^}]*\}\s*\|\s*Select-Object\s+-First/);
+});

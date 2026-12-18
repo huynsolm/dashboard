@@ -153,3 +153,17 @@ test('agent files are served without long caching', async () => {
   expect(res.statusCode).toBe(200);
   expect(res.headers['cache-control']).toBe('public, max-age=0');
 });
+
+// Windows PowerShell 5.1의 `irm | iex`는 charset이 없으면 본문을 UTF-8로 읽지 않아 한글과 BOM이 깨진다
+test('PowerShell agent scripts are served as UTF-8 text', async () => {
+  const web = tmpDir();
+  writeFileSync(join(web, 'index.html'), '<!doctype html>');
+  mkdirSync(join(web, 'agent'));
+  writeFileSync(join(web, 'agent', 'install.ps1'), '\ufeff# 설치');
+  const deps = testDeps();
+  const app = buildApp({ ...deps, config: { ...deps.config, webDir: web } });
+  const res = await app.inject({ method: 'GET', url: '/agent/install.ps1' });
+  expect(res.statusCode).toBe(200);
+  expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
+  expect([...res.rawPayload.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+});
