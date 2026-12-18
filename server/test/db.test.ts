@@ -21,7 +21,7 @@ test('migrate is idempotent', () => {
   migrate(db);
   expect(db.prepare('select count(*) c from schema_migrations').get()).toEqual(once);
   expect(once.c).toBe(readdirSync(join(__dirname, '../src/db/migrations')).filter((f) => f.endsWith('.sql')).length);
-  expect(once.c).toBe(5);
+  expect(once.c).toBe(6);
 });
 
 test('migrate creates the session/task/event split with unique event uid', () => {
@@ -65,4 +65,36 @@ test('005 adds the event device to an existing 004 database', () => {
   const n = (db.prepare('select count(*) c from schema_migrations').get() as { c: number }).c;
   migrate(db);
   expect((db.prepare('select count(*) c from schema_migrations').get() as { c: number }).c).toBe(n);
+});
+
+test('migration 006 creates work tables with entry uniqueness and checks', () => {
+  const db = memDb();
+  db.prepare("insert into work_items(work_type, service, activity_date, created_at, updated_at) values('팝업 교체','서비스1','2026-12-18','x','x')").run();
+  const ins = db.prepare("insert into work_entries(work_item_id, date, hours, status, progress, created_at, updated_at) values(1, ?, ?, ?, ?, 'x', 'x')");
+  ins.run('2026-12-18', 1.5, 'doing', 50);
+  expect(() => ins.run('2026-12-18', 1, 'doing', 10)).toThrow(/UNIQUE/);
+  expect(() => ins.run('2026-12-19', 1, 'done', 90)).toThrow(/CHECK/);
+  expect(() => ins.run('2026-12-20', 1, 'doing', 100)).toThrow(/CHECK/);
+  expect(() => ins.run('2026-12-21', 25, 'doing', 10)).toThrow(/CHECK/);
+  expect(() => ins.run('2026-02-30', 1, 'doing', 10)).toThrow(/CHECK/);
+  expect(() => ins.run('2026-12-22', 1.25, 'doing', 10)).toThrow(/CHECK/);
+  expect(() => ins.run('2026-12-23', 1, 'doing', 1.5)).toThrow(/CHECK/);
+  ins.run('2026-12-24', 1.1, 'doing', 10);
+});
+
+test('migration 006 rejects bad item dates, flags, preset labels and report periods', () => {
+  const db = memDb();
+  const item = db.prepare("insert into work_items(work_type, service, start_date, due_date, planned, activity_date, created_at, updated_at) values('a','b',?,?,?,'2026-12-18','x','x')");
+  expect(() => item.run('2026-12-18', '2026-12-17', 0)).toThrow(/CHECK/);
+  expect(() => item.run(null, null, 2)).toThrow(/CHECK/);
+  item.run('2026-12-18', '2026-12-18', 1);
+  const preset = db.prepare('insert into work_presets(kind, label) values(?, ?)');
+  expect(() => preset.run('service', 'x'.repeat(51))).toThrow(/CHECK/);
+  preset.run('work_type', 'x'.repeat(100));
+  const rep = db.prepare("insert into reports(kind, period_start, period_end, options_json, rows_json, saved_at) values(?, ?, ?, '{}', '[]', 'x')");
+  expect(() => rep.run('weekly', '2026-12-15', '2026-12-19')).toThrow(/CHECK/);
+  expect(() => rep.run('weekly', '2026-12-14', '2026-12-19')).toThrow(/CHECK/);
+  expect(() => rep.run('daily', '2026-12-14', '2026-12-15')).toThrow(/CHECK/);
+  rep.run('weekly', '2026-12-28', '2027-01-03');
+  rep.run('daily', '2026-12-14', '2026-12-14');
 });
