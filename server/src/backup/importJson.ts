@@ -8,7 +8,7 @@ import { resumeCommandFor } from '../tasks/resume.js';
 import { seedTools } from '../tools/seed.js';
 import { IMPORT_ORDER, INTERNAL_SETTINGS, WORK_TABLES, type TableName } from './exportJson.js';
 import { KstDaySchema } from '../work/dates.js';
-import { LIMITS, WorkRowSchemas, type WorkTable } from '../work/rows.js';
+import { LIMITS, TARGET_KEY, WorkRowSchemas, parseTargetHours, type WorkTable } from '../work/rows.js';
 import { isMonday, optionsSchema, reportEnd, reportRowsSchema, REPORT_LIMITS, type ReportOptions } from '../work/report.js';
 import { refreshActivity } from '../work/repo.js';
 import { sqliteBackup } from './sqliteBackup.js';
@@ -70,6 +70,9 @@ function sanitizeRow(t: TableName, row: Record<string, unknown>): void {
   if (t === 'settings' && typeof row.key === 'string' && URL_SETTINGS.has(row.key) && !HttpUrlSchema.safeParse(row.value).success) {
     throw new Error(`settings.${row.key}: http(s) 주소가 아닙니다`);
   }
+  if (t === 'settings' && row.key === TARGET_KEY && parseTargetHours(row.value) === null) {
+    throw new Error(`settings.${TARGET_KEY}: 1~24 사이 숫자가 아닙니다`);
+  }
   if (t in WorkRowSchemas && !WorkRowSchemas[t as WorkTable].safeParse(row).success) throw new Error(`${t}: 값이 올바르지 않습니다(id ${String(row.id ?? row.work_item_id)})`);
   if (t === 'reports') checkReport(row);
   if (t === 'agent_sessions') {
@@ -85,7 +88,7 @@ function checkReport(row: Record<string, unknown>): void {
   const start = row.period_start;
   if (!KstDaySchema.safeParse(start).success || (kind === 'weekly' && !isMonday(start as string))) throw new Error('reports.period_start가 올바르지 않습니다');
   if (typeof row.memo !== 'string' || row.memo.length > REPORT_LIMITS.memo) throw new Error('reports.memo가 너무 깁니다');
-  if (typeof row.saved_at !== 'string') throw new Error('reports.saved_at가 올바르지 않습니다');
+  if (typeof row.saved_at !== 'string' || !z.iso.datetime().safeParse(row.saved_at).success) throw new Error('reports.saved_at가 올바르지 않습니다');
   let options: unknown;
   let rows: unknown;
   try {

@@ -21,6 +21,15 @@ export const HOURS = z
   .max(24)
   .refine((h) => Math.abs(h * 10 - Math.round(h * 10)) < 1e-9, '시간은 소수 첫째 자리까지');
 
+/** 하루 기준 시간 설정(work.daily_target_hours): API 입력과 백업 복원이 같은 범위를 쓴다 */
+export const TARGET_KEY = 'work.daily_target_hours';
+export const TARGET_HOURS = z.number().min(1).max(24);
+export function parseTargetHours(v: unknown): number | null {
+  if (typeof v !== 'string' || v.trim() === '') return null;
+  const r = TARGET_HOURS.safeParse(Number(v));
+  return r.success ? r.data : null;
+}
+
 export const PROGRESS = z.number().int().min(0).max(100);
 export const ENTRY_STATUS = z.enum(['doing', 'done']);
 export const PRESET_KIND = z.enum(['service', 'category', 'work_class', 'work_type']);

@@ -8,7 +8,7 @@ import { kstDate } from '../time.js';
 import { KstDaySchema } from './dates.js';
 import { stateAt } from './state.js';
 import { REPORT_LIMITS, dailyRows, isMonday, optionsSchema, reportEnd, reportRowsSchema, weekendOf, weeklyRows, type ReportKind, type ReportOptions, type WeeklyOptions } from './report.js';
-import { ENTRY_STATUS, HOURS, LIMITS, PRESET_KIND, PROGRESS, presetLabelMax } from './rows.js';
+import { ENTRY_STATUS, HOURS, LIMITS, PRESET_KIND, PROGRESS, TARGET_HOURS, TARGET_KEY, parseTargetHours, presetLabelMax } from './rows.js';
 import {
   addPresets,
   aiActivity,
@@ -23,7 +23,6 @@ import {
   writeEntry,
 } from './repo.js';
 
-const TARGET_KEY = 'work.daily_target_hours';
 
 const text = (max: number) => z.string().max(max);
 const Tags = z.array(z.string().trim().min(1).max(LIMITS.tag)).max(LIMITS.tags);
@@ -116,7 +115,11 @@ function presetsFor(b: { workType?: string; service?: string; category?: string;
 }
 
 export function registerWorkRoutes(app: FastifyInstance, db: Database, now: () => Date): void {
-  const targetHours = () => Number(getSetting(db, TARGET_KEY, '8'));
+  // 손상된 값(복원·직접 수정)은 기본값 8로 본다
+  const targetHours = () => parseTargetHours(getSetting(db, TARGET_KEY, '8')) ?? 8;
+  const checkProject = (pid: number | null | undefined) => {
+    if (pid != null && !db.prepare('select 1 from projects where id = ?').get(pid)) throw new HttpError(400, '프로젝트를 찾을 수 없습니다');
+  };
 
   app.get('/api/today', async (req) => {
     const q = parse(DateQuery.extend({ pendingCursor: Cursor2.optional() }), req.query);
@@ -161,6 +164,7 @@ export function registerWorkRoutes(app: FastifyInstance, db: Database, now: () =
   app.post('/api/work-items', async (req, reply) => {
     const b = parse(CreateItem, req.body);
     checkDates(b.startDate, b.dueDate);
+    checkProject(b.projectId);
     const stamp = now();
     const id = db.transaction(() => {
       const info = db
@@ -202,6 +206,7 @@ export function registerWorkRoutes(app: FastifyInstance, db: Database, now: () =
     const cur = getWorkItem(db, id);
     if (!cur) throw new HttpError(404, '업무를 찾을 수 없습니다');
     checkDates(b.startDate !== undefined ? b.startDate : cur.startDate, b.dueDate !== undefined ? b.dueDate : cur.dueDate);
+    checkProject(b.projectId);
     const cols: [string, unknown][] = [];
     if (b.workType !== undefined) cols.push(['work_type', b.workType]);
     if (b.summary !== undefined) cols.push(['summary', b.summary]);
@@ -340,7 +345,7 @@ export function registerWorkRoutes(app: FastifyInstance, db: Database, now: () =
 
   app.get('/api/work-settings', async () => ({ dailyTargetHours: targetHours() }));
   app.patch('/api/work-settings', async (req) => {
-    const b = parse(z.object({ dailyTargetHours: z.number().min(1).max(24) }), req.body);
+    const b = parse(z.object({ dailyTargetHours: TARGET_HOURS }), req.body);
     setSetting(db, TARGET_KEY, String(b.dailyTargetHours));
     return { dailyTargetHours: targetHours() };
   });

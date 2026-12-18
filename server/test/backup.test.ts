@@ -451,6 +451,10 @@ test.each<[string, Mut]>([
   ['reports weekly weekend false but period_end Sunday', (d) => { d.reports[0].period_end = '2026-12-20'; }],
   ['reports rows_json not json', (d) => { d.reports[0].rows_json = 'not json'; }],
   ['reports daily options with detail', (d) => { d.reports[0].kind = 'daily'; d.reports[0].period_end = '2026-12-14'; d.reports[0].options_json = '{"detail":"full"}'; }],
+  ['reports saved_at not a time', (d) => { d.reports[0].saved_at = 'invalid'; }],
+  ['reports saved_at date only', (d) => { d.reports[0].saved_at = '2026-12-18'; }],
+  ['settings work.daily_target_hours not a number', (d) => { d.settings.push({ key: 'work.daily_target_hours', value: 'not-a-number' }); }],
+  ['settings work.daily_target_hours 25', (d) => { d.settings.push({ key: 'work.daily_target_hours', value: '25' }); }],
   ['reports weekly hours 169', (d) => { d.reports[0].rows_json = JSON.stringify([{ service: 'a', category: '', workClass: '', workType: 'b', detail: '', startDate: null, dueDate: null, progress: null, doneDate: null, hours: 169, note: '', source: { workItemIds: [], entryIds: [] } }]); }],
 ])('bad work data in a backup is 400 and the DB stays as it was: %s', async (_n, mutate) => {
   const db = await workDb();

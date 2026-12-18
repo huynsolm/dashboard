@@ -391,3 +391,24 @@ test('every work API needs login and mutations check Origin', async () => {
   expect((await a.call('GET', `/api/work-items/${id}`)).statusCode).toBe(200);
   expect((await a.call('GET', '/api/reports/daily?start=2026-12-18')).json().saved).toBe(false);
 });
+
+test('a project id that does not exist is 400, not a server error', async () => {
+  const a = app();
+  const r = await a.call('POST', '/api/work-items', { ...base, projectId: 99999 });
+  expect(r.statusCode, r.body).toBe(400);
+  expect(r.json().error).toBe('프로젝트를 찾을 수 없습니다');
+  const id = await create(a);
+  expect((await a.call('PATCH', `/api/work-items/${id}`, { projectId: 99999 })).statusCode).toBe(400);
+  const pid = mkProject(a.db);
+  expect((await a.call('PATCH', `/api/work-items/${id}`, { projectId: pid })).statusCode).toBe(200);
+  expect((await a.call('PATCH', `/api/work-items/${id}`, { projectId: null })).statusCode).toBe(200);
+});
+
+test('a broken daily target setting falls back to 8 hours', async () => {
+  const a = app();
+  for (const v of ['not-a-number', '0', '25', '']) {
+    a.db.prepare("insert into settings(key, value) values('work.daily_target_hours', ?) on conflict(key) do update set value = excluded.value").run(v);
+    const t = (await a.call('GET', '/api/today?date=2026-12-18')).json();
+    expect(t.targetHours, v).toBe(8);
+  }
+});
