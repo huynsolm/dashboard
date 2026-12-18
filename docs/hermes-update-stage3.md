@@ -250,6 +250,8 @@ if LOGS=$(docker logs --since 2m biny-ai 2>&1); then echo "log-errors=$(printf '
 | 3080 | `3080 내부 전용 정상` |
 | 로그 | `log-errors=0` (`로그 조회 실패`면 검증 실패로 보고하고 멈춘다. 0이 아니면 개수만 보고한다) |
 
+마이그레이션은 서버가 요청을 받기 전에 한 번에(전부 또는 전혀) 적용된다. 006이 실패하면 서버가 시작되지 않아 `healthy`가 되지 않는다. 그래서 위 표가 모두 맞으면 006은 적용된 것이다. 운영 DB를 열어 따로 확인하지 않는다.
+
 `healthy`가 아니면 20초 더 기다려 한 번 더 확인한다. 그래도 아니면 아래 요약을 보고하고 멈춘다. 스스로 되돌리지 않는다. 이 명령은 IP를 가리고, 오류·경고 줄만 최대 20줄, 줄마다 200자까지 보인다.
 
 ```bash
@@ -299,14 +301,14 @@ curl -sI https://ai.biny.cloud/ | grep -iE '^(cache-control|content-security-pol
 |---|---|
 | health | `{"ok":true}` |
 | API 9개(`/api/me` ~ `/api/ai-activity`) | 모두 `401` (로그인 전이므로 정상) |
-| `POST /api/work-items` 로그인 없음 | `401` 또는 `403` (어느 쪽이든 정상. 데이터는 만들어지지 않는다) |
+| `POST /api/work-items` 로그인 없음 | `403` (출처 없는 변경 요청을 먼저 막는다. 데이터는 만들어지지 않는다) |
 | `/api/agent/ping` 토큰 없음 | `401` |
 | `/today`, `/reports` | 둘 다 `200` (화면 파일) |
 | 보고 프로그램 파일 3개 | 해시가 위 "PC 보고 프로그램 파일" 표와 모두 같음 |
 | `/` cache-control | `no-cache` |
 | `/` CSP | `default-src 'self'`로 시작 |
 
-`401`이 아닌 `200`이 하나라도 나오면(로그인 없이 업무 데이터가 보인다는 뜻) 멈추고 그 경로만 보고한다. 해시가 하나라도 다르면 멈추고 보고한다.
+API 9개 중 `401`이 아닌 값이 하나라도 나오면(특히 `200`은 로그인 없이 데이터가 보인다는 뜻) 멈추고 그 경로와 코드만 보고한다. `POST`가 `403`이 아니어도 멈춘다. 해시가 하나라도 다르면 멈추고 보고한다.
 
 ## 5. 기존 서비스 확인
 
@@ -361,7 +363,7 @@ echo "달라진 사이트:"; diff sites-before-3.txt sites-after-3.txt | awk '/^
 - 이미지: 55734a7 → 4c5733c (실행 전 digest 일치: 예/아니오, 실행 후 digest 일치: 예/아니오)
 - 컨테이너: 10001:10001, 256MB, healthy, read-only, 내부 전용 포트 확인 완료
 - 마이그레이션 006: 시작 로그 조회 성공, 오류 0건
-- HTTPS: health ok, API 9개 401, POST /api/work-items 401/403, /api/agent/ping 401, /today·/reports 200, / no-cache
+- HTTPS: health ok, API 9개 401, POST /api/work-items 403, /api/agent/ping 401, /today·/reports 200, / no-cache
 - 보고 프로그램 파일 해시: 3개 모두 일치 / 불일치(파일 이름)
 - 기존 서비스: ports / procs / containers / containers-detail / sites 모두 같음(사이트 N개, 재시작된 컨테이너 0개)
 - biny-ai 메모리: 업데이트 전 XX MiB → 후 XX MiB
@@ -413,7 +415,7 @@ curl -fsS http://127.0.0.1:3080/api/health; echo
 
 ### B. DB까지 되돌리기 (사용자가 따로 요청할 때만)
 
-A로 해결되지 않을 때만 한다. **업데이트 뒤에 들어온 모든 데이터(업무 기록, 저장한 보고서, PC 이벤트, 바꾼 업무)가 사라진다.** `deploy/README.md`의 "업데이트 되돌리기" 순서를 따르고, 백업 파일은 `/root/biny-ai-predeploy/update-3-backup.txt`에 적힌 것을 쓴다. 2단계 백업 파일(`update-2-backup.txt`)을 쓰지 않는다.
+A로 해결되지 않을 때만 한다. **업데이트 뒤에 들어온 모든 데이터(업무 기록, 저장한 보고서, PC 이벤트, 바꾼 업무)가 사라진다.** 아래 명령은 `deploy/README.md`의 "업데이트 되돌리기"와 같은 순서다. 백업 파일은 `/root/biny-ai-predeploy/update-3-backup.txt`에 적힌 것을 쓴다. 2단계 백업 파일(`update-2-backup.txt`)을 쓰지 않는다.
 
 ```bash
 cat /root/biny-ai-predeploy/update-3-backup.txt
@@ -427,4 +429,39 @@ sha256sum -c /root/biny-ai-predeploy/update-3-backup.txt
 
 기대값: `...: OK`. 다르면 멈춘다.
 
-순서: A의 이전 이미지 확보·digest 확인 → 컨테이너 `down` → `.env`를 이전 버전으로(A와 같음) → 백업 파일로 DB 덮어쓰기(`-wal`, `-shm` 삭제, 소유자 `10001:10001`, 권한 `600`) → `up -d` → healthy와 로그인 확인.
+`OK`이면 아래 순서로 한다. 백업 파일 이름은 기록 파일에서 읽는다(`deploy/README.md`의 `<시각>`을 손으로 채우지 않는다).
+
+1. A의 첫 블록으로 이전 이미지를 확보하고 digest를 확인한다(이미 했으면 건너뛴다).
+2. 백업 경로를 확인한 뒤, 컨테이너를 지우고 `.env`를 이전 버전으로 되돌리고 DB를 백업으로 덮어쓴 다음 새로 만든다.
+
+먼저 백업 경로만 확인한다.
+
+```bash
+B=$(awk 'NR==1{print $2}' /root/biny-ai-predeploy/update-3-backup.txt); echo "backup=$B"
+case "$B" in /opt/biny-ai/backups/before-update-*.db) echo "경로 정상";; *) echo "경로 이상";; esac
+```
+
+`경로 정상`이 아니면 멈춘다. 아직 아무것도 바뀌지 않았다. 정상이면 실행한다.
+
+```bash
+B=$(awk 'NR==1{print $2}' /root/biny-ai-predeploy/update-3-backup.txt)
+cd /opt/biny-ai && docker compose down
+cp -p /root/biny-ai-predeploy/env-before-3-$(cat /root/biny-ai-predeploy/update-3.stamp) /opt/biny-ai/.env
+grep '^IMAGE_TAG=' /opt/biny-ai/.env
+cp "$B" /opt/biny-ai/data/biny.db && rm -f /opt/biny-ai/data/biny.db-wal /opt/biny-ai/data/biny.db-shm && chown 10001:10001 /opt/biny-ai/data/biny.db && chmod 600 /opt/biny-ai/data/biny.db
+stat -c '%a %u:%g' /opt/biny-ai/data/biny.db
+docker compose up -d --no-deps --pull never biny-ai; echo "up-exit=$?"
+sleep 20
+docker inspect --format '{{.Config.Image}} {{with index .State "Health"}}{{.Status}}{{else}}-{{end}}' biny-ai
+curl -fsS http://127.0.0.1:3080/api/health; echo
+```
+
+| 확인 | 기대값 |
+|---|---|
+| `IMAGE_TAG` | `55734a767165317a02643fda2601153ca82b5b60` |
+| DB 권한 | `600 10001:10001` |
+| `up-exit` | `0` |
+| inspect | `...:55734a7... healthy` |
+| health | `{"ok":true}` |
+
+그다음 사용자가 브라우저에서 로그인해 본다.
