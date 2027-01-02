@@ -216,9 +216,13 @@ function cleanupEligible(kind, entry, nowMs, currentRunId, isPidAlive) {
       if (!entry.isDir || !m || !isUuid(m[1]) || m[1] === currentRunId) return false;
       return ageOk(DAY);
     }
-    case 'pending':
+    case 'pending': {
+      // 보관본을 바꿔 넣다 남은 옆 폴더(.<id>.new, .<id>.old)는 하루가 지나면 지운다.
+      const side = /^\.(.+)\.(?:new|old)$/.exec(name);
+      if (side) return entry.isDir && isUuid(side[1]) && side[1] !== currentRunId && ageOk(DAY);
       if (!entry.isDir || !isUuid(name) || name === currentRunId) return false;
       return ageOk(30 * DAY);
+    }
     case 'record': {
       const m = /^(.+)\.json$/.exec(name);
       if (entry.isDir || !m || !isUuid(m[1]) || m[1] === currentRunId) return false;

@@ -140,35 +140,108 @@ function codexAuth(c) {
   if (f.error) return { ok: false, reason: 'config_unparsable' };
   const t = parseTomlLite(f.text);
   if (!t) return { ok: false, reason: 'config_unparsable' };
-  const top = t[''] || {};
+  const top = t.get(JSON.stringify([])) || {};
   // 실제로 적용되는 공급자: 선택한 프로필의 값이 있으면 그것, 없으면 최상위 값
   let provider = top.model_provider;
   if (top.profile !== undefined) {
-    const prof = t[`profiles.${top.profile}`];
+    const prof = t.get(JSON.stringify(['profiles', top.profile]));
     if (prof && prof.model_provider !== undefined) provider = prof.model_provider;
   }
   if (provider !== undefined && provider !== 'openai') return { ok: false, reason: 'other_provider' };
   return { ok: true };
 }
 
-// 인증 판정에 필요한 만큼만 읽는 TOML: [표] 머리와 key = "문자열" 줄. 판단할 수 없는 줄이 필요한 키에 있으면 null.
-function parseTomlLite(text) {
-  const out = { '': {} };
-  let cur = '';
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/^\s+|\s+$/g, '');
-    if (!line || line.startsWith('#')) continue;
-    const h = /^\[\s*([^\[\]]+?)\s*\](?:\s*#.*)?$/.exec(line);
-    if (h) { cur = h[1].split('.').map((x) => x.trim().replace(/^"(.*)"$|^'(.*)'$/, '$1$2')).join('.'); out[cur] = out[cur] || {}; continue; }
-    if (line.startsWith('[')) return null;
-    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    if (!['model_provider', 'profile'].includes(kv[1])) continue;
-    const v = /^"([^"\\]*)"\s*(?:#.*)?$|^'([^']*)'\s*(?:#.*)?$/.exec(kv[2]);
-    if (!v) return null;
-    out[cur][kv[1]] = v[1] ?? v[2];
+// 인증 판정에 필요한 만큼만 읽는 TOML. 표 경로와 점 표기 키를 읽고, model_provider·profile이
+// 읽을 수 없는 형태(인라인 표, 여러 줄 문자열 값 등)로 나오면 null을 돌려 실패 쪽으로 막는다.
+const TOML_WATCH = /(?:^|[^A-Za-z0-9_-])(?:model_provider|profile)(?:$|[^A-Za-z0-9_-])/;
+function splitTomlKey(s) {
+  const parts = [];
+  const src = s.trim();
+  let i = 0;
+  while (i < src.length) {
+    while (src[i] === ' ' || src[i] === '\t') i++;
+    let seg;
+    if (src[i] === '"' || src[i] === "'") {
+      const q = src[i];
+      const j = src.indexOf(q, i + 1);
+      if (j < 0) return null;
+      seg = src.slice(i + 1, j);
+      if (q === '"' && seg.includes('\\')) return null;
+      i = j + 1;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(src.slice(i));
+      if (!m) return null;
+      seg = m[0];
+      i += seg.length;
+    }
+    parts.push(seg);
+    while (src[i] === ' ' || src[i] === '\t') i++;
+    if (i >= src.length) break;
+    if (src[i] !== '.') return null;
+    i++;
   }
-  return out;
+  return parts.length ? parts : null;
+}
+// 따옴표 밖의 괄호 깊이 변화. 따옴표 밖의 #부터는 주석이다.
+function bracketDelta(v) {
+  let d = 0;
+  let q = null;
+  for (let i = 0; i < v.length; i++) {
+    const ch = v[i];
+    if (q) { if (ch === '\\' && q === '"') i++; else if (ch === q) q = null; continue; }
+    if (ch === '"' || ch === "'") q = ch;
+    else if (ch === '#') break;
+    else if (ch === '[' || ch === '{') d++;
+    else if (ch === ']' || ch === '}') d--;
+  }
+  return d;
+}
+const TRIPLE = /^("""|''')/;
+function parseTomlLite(text) {
+  const out = new Map([[JSON.stringify([]), {}]]);
+  let cur = [];
+  let multi = null;
+  let depth = 0;
+  for (const raw of String(text).replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (multi) { if (line.split(multi).length > 1) multi = null; continue; }
+    if (depth > 0) { if (TOML_WATCH.test(line)) return null; depth += bracketDelta(line); continue; }
+    if (!line || line.startsWith('#')) continue;
+    const arr = /^\[\[(.+)\]\](?:\s*#.*)?$/.exec(line);
+    const h = arr ? null : /^\[([^\[\]].*?)\](?:\s*#.*)?$/.exec(line);
+    if (arr || h) {
+      const segs = splitTomlKey((arr || h)[1]);
+      if (!segs) return null;
+      // 배열 표 안의 값은 인증 판정과 관계없다. 다른 표와 섞이지 않게 따로 둔다.
+      cur = arr ? ['\u0000array', ...segs] : segs;
+      if (!out.has(JSON.stringify(cur))) out.set(JSON.stringify(cur), {});
+      continue;
+    }
+    const eq = /^((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*=\s*(.*)$/.exec(line);
+    if (!eq) { if (TOML_WATCH.test(line)) return null; continue; }
+    const keys = splitTomlKey(eq[1]);
+    if (!keys) return null;
+    const value = eq[2];
+    const last = keys[keys.length - 1];
+    const watched = last === 'model_provider' || last === 'profile';
+    if (TRIPLE.test(value)) {
+      if (watched) return null;
+      const q = value.slice(0, 3);
+      if (value.slice(3).split(q).length < 2) multi = q;
+      continue;
+    }
+    if (watched) {
+      const v = /^"([^"\\]*)"\s*(?:#.*)?$|^'([^']*)'\s*(?:#.*)?$/.exec(value);
+      if (!v) return null;
+      const table = JSON.stringify([...cur, ...keys.slice(0, -1)]);
+      if (!out.has(table)) out.set(table, {});
+      out.get(table)[last] = v[1] ?? v[2];
+      continue;
+    }
+    if (TOML_WATCH.test(value.replace(/"[^"\\]*"|'[^']*'/g, '""'))) return null;
+    depth = Math.max(0, bracketDelta(value));
+  }
+  return multi || depth > 0 ? null : out;
 }
 
 function dotenvHasKey(text) {
@@ -183,16 +256,35 @@ function dotenvHasKey(text) {
   return false;
 }
 
-function geminiAuth(c) {
-  const f = readOptional(path.join(c.homedir, '.gemini', 'settings.json'));
-  if (f.error) return { ok: false, reason: 'config_unparsable' };
-  if (f.missing) return { ok: false, reason: 'status_unreadable' };
+// Gemini 설정 파일 하나에서 인증 방식을 읽는다. 없으면 {}, 읽지 못하면 {error}.
+function geminiAuthType(p) {
+  const f = readOptional(p);
+  if (f.missing) return { missing: true };
+  if (f.error) return { error: 'config_unparsable' };
   let s;
-  try { s = JSON.parse(f.text); } catch { return { ok: false, reason: 'config_unparsable' }; }
+  try { s = JSON.parse(f.text); } catch { return { error: 'config_unparsable' }; }
   const top = s && typeof s.selectedAuthType === 'string' ? s.selectedAuthType : undefined;
   const nested = s && s.security && s.security.auth && typeof s.security.auth.selectedType === 'string' ? s.security.auth.selectedType : undefined;
-  if (top && nested && top !== nested) return { ok: false, reason: 'conflict' };
-  const type = top || nested;
+  if (top && nested && top !== nested) return { error: 'conflict' };
+  return { type: top || nested };
+}
+
+function geminiSystemSettingsPath(env, platform = process.platform) {
+  const o = envGet(env, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH');
+  if (o) return o;
+  if (platform === 'win32') return 'C:\\ProgramData\\gemini-cli\\settings.json';
+  if (platform === 'darwin') return '/Library/Application Support/GeminiCli/settings.json';
+  return '/etc/gemini-cli/settings.json';
+}
+
+function geminiAuth(c) {
+  // 우선순위: 시스템 설정 > 작업 폴더 설정 > 사용자 설정. 어느 하나라도 읽지 못하면 막는다.
+  const user = geminiAuthType(path.join(c.homedir, '.gemini', 'settings.json'));
+  const workspace = geminiAuthType(path.join(c.cwd, '.gemini', 'settings.json'));
+  const system = geminiAuthType(geminiSystemSettingsPath(c.env, c.platform));
+  for (const r of [system, workspace, user]) if (r.error) return { ok: false, reason: r.error };
+  if (user.missing && workspace.missing && system.missing) return { ok: false, reason: 'status_unreadable' };
+  const type = system.type || workspace.type || user.type;
   if (!type) return { ok: false, reason: 'status_unreadable' };
   if (type !== 'oauth-personal') return { ok: false, reason: 'unsupported_method' };
   const files = [];
@@ -303,6 +395,8 @@ function runAgent(kind, p) {
 
 function runCli(cli, args, env, timeoutMs = 10e3, signal) {
   return new Promise((resolve) => {
+    // 이미 중단됐으면 새 프로세스를 띄우지 않는다.
+    if (signal && signal.aborted) { resolve({ code: null, stdout: '', stderr: '', aborted: true }); return; }
     let child;
     try { child = spawnCli(cli, args, { env, cwd: undefined, stdin: false }); } catch (e) { resolve({ code: null, stdout: '', stderr: String(e && e.message) }); return; }
     const out = [];
@@ -317,7 +411,14 @@ function runCli(cli, args, env, timeoutMs = 10e3, signal) {
       resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     };
     // 끝내기로 했으면 트리를 죽이고, 파이프가 닫히지 않아도 정해진 시간 뒤에는 기다리지 않는다.
-    const stop = () => { killTree(child.pid); giveUp = setTimeout(() => finish(null), KILL_WAIT_MS); };
+    let stopping = false;
+    const stop = () => {
+      if (stopping || done) return;
+      stopping = true;
+      clearTimeout(timer);
+      killTree(child.pid);
+      giveUp = setTimeout(() => finish(null), KILL_WAIT_MS);
+    };
     const timer = setTimeout(stop, timeoutMs);
     if (signal) { if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true }); }
     child.stdout.on('data', (d) => out.push(d));
@@ -331,9 +432,9 @@ async function probeCli(kind, cli, runCliFn, env) {
   const r = await runCliFn(cli, ['--version'], env, 10e3);
   if (r.code === 0) {
     const first = (r.stdout.split(/\r?\n/).find((l) => l.trim()) || '').trim();
-    // 버전 줄만 남긴다. 경로나 다른 문구가 섞이면 버전 숫자만 쓴다.
-    const plain = /^[A-Za-z0-9 ._+()-]{1,80}$/.test(first) && /\d/.test(first) ? first : ((/\d+(?:\.\d+)+[0-9A-Za-z.+-]*/.exec(first) || ['unknown'])[0]);
-    return { ok: true, version: plain };
+    // 버전 번호만 남긴다. 제품명이나 다른 문구는 화면에 내지 않는다.
+    const m = /(?<![0-9A-Za-z.])\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?(?![0-9A-Za-z])/.exec(first);
+    return { ok: true, version: m ? m[0] : 'unknown' };
   }
   const text = `${r.stdout || ''}\n${r.stderr || ''}`;
   if (kind === 'codex' && /optional dependenc|platform|Cannot find module|not (found|installed)/i.test(text)) {

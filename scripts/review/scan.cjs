@@ -3,11 +3,12 @@
 const net = require('net');
 
 const USER_FOLDER = '<사용자폴더>';
-const NAME = String.raw`[^\\/\s"'<>|:*?]+`;
+const NAME = String.raw`[^\\/\s"'\x60<>|:*?()\[\]{}]+`;
 const SEP = String.raw`(?:\\\\|\\|/)`;
 // 드라이브 형태(\, /, \\)와 /c/Users, /mnt/c/Users 형태
-// 이름에 공백이 있으면 다음 경로 구분자(또는 줄 끝)까지를 이름으로 본다. 넓게 잡는 쪽이 안전하다.
-const SPACED = String.raw`${NAME}(?: +${NAME})*(?=${SEP}|[\r\n]|$)|${NAME}`;
+// 이름에 공백이 있으면 다음 경로 구분자, 닫는 따옴표·괄호, 줄 끝 가운데 먼저 오는 곳까지를 이름으로 본다.
+// 끝을 알 수 없으면(공백 뒤에 다른 기호가 오면) 줄 끝까지 가린다. 덜 가리는 것보다 넓게 가리는 쪽이 안전하다.
+const SPACED = String.raw`${NAME}(?: +${NAME})*(?=${SEP}|["'\x60)\]}>]|[\r\n]|$)|${NAME}(?= )[^\r\n]*|${NAME}`;
 const GENERIC_USER_RE = new RegExp(
   String.raw`(?<![A-Za-z0-9])[A-Za-z]:${SEP}Users${SEP}(?:${SPACED})|(?<![A-Za-z0-9_/])(?:/mnt)?/[A-Za-z]/Users/(?:${SPACED})`,
   'gim',

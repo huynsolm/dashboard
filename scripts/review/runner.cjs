@@ -27,23 +27,30 @@ async function defaultConfirm(p, opts = {}) {
   if (!interactive) { write('입력을 받을 수 없어 게시하지 않습니다.\n'); return 'eof'; }
   if (p.signal && p.signal.aborted) return 'eof';
   if (platform === 'win32') {
+    // 메모장이 뜨기를 기다리는 동안에도 Ctrl+C를 받는다.
     const opened = await new Promise((resolve) => {
+      const onAbort = () => resolve('aborted');
+      if (p.signal) p.signal.addEventListener('abort', onAbort, { once: true });
+      const end = (v) => { if (p.signal) p.signal.removeEventListener('abort', onAbort); resolve(v); };
       let child;
-      try { child = (opts.spawn ?? require('child_process').spawn)('notepad.exe', [p.previewPath], { detached: true, stdio: 'ignore' }); } catch { resolve(false); return; }
-      child.once('error', () => resolve(false));
-      child.once('spawn', () => { child.unref(); resolve(true); });
+      try { child = (opts.spawn ?? require('child_process').spawn)('notepad.exe', [p.previewPath], { detached: true, stdio: 'ignore' }); } catch { end(false); return; }
+      child.once('error', () => end(false));
+      child.once('spawn', () => { child.unref(); end(true); });
     });
+    if (opened === 'aborted' || (p.signal && p.signal.aborted)) return 'eof';
     if (!opened) { write('메모장을 열지 못해 게시를 취소합니다.\n'); return 'no'; }
   }
   write(`실행 ID: ${p.runId}\n폴더: ${p.folder}\n게시 대상: ${p.displayTarget}\n미리보기: ${p.previewShown ?? p.previewPath}\n게시할까요? (y 입력 시 게시) `);
   return new Promise((resolve) => {
-    const rl = require('readline').createInterface({ input });
+    const rl = (opts.createInterface ?? require('readline').createInterface)({ input });
+    // 터미널에서는 Ctrl+C를 readline이 먼저 받는다. 실행기의 중단 처리로 넘긴다.
+    const emitInterrupt = opts.emitInterrupt ?? (() => process.emit('SIGINT'));
     let settled = false;
     const done = (v) => { if (settled) return; settled = true; if (p.signal) p.signal.removeEventListener('abort', onAbort); rl.close(); resolve(v); };
     const onAbort = () => done('eof');
     if (p.signal) p.signal.addEventListener('abort', onAbort, { once: true });
     rl.once('line', (l) => done(l === 'y' ? 'yes' : 'no'));
-    rl.once('SIGINT', () => done('eof'));
+    rl.once('SIGINT', () => { done('eof'); emitInterrupt(); });
     rl.once('close', () => done('eof'));
   });
 }
@@ -121,7 +128,7 @@ function makeGitContext(tempDir, env, signal) {
 }
 
 // 요청한 AI의 실행 준비(설계 5.3-4). 실패하면 그 상태의 AgentResult를 돌려준다.
-async function preflight(deps, kind, config, env, signal) {
+async function preflight(deps, kind, config, env, signal, opts = {}) {
   const cli = deps.resolveCli(kind, deps.env);
   if (!cli.ok) return { result: emptyAgent(cli.state, cli.reason) };
   const runCli = (c, a, e, t) => deps.runCli(c, a, e, t, signal);
@@ -137,7 +144,7 @@ async function preflight(deps, kind, config, env, signal) {
   const sup = agents.helpSupports(kind, help, config.useIgnoreUserConfig);
   if (!sup.ok) return { result: emptyAgent('cli_unsupported', 'missing_option'), missing: sup.missing };
   let loginStatus;
-  if (kind === 'codex') loginStatus = await runCli(cli, ['login', 'status'], env, PRECHECK_TIMEOUT_MS);
+  if (kind === 'codex' && opts.login !== false) loginStatus = await runCli(cli, ['login', 'status'], env, PRECHECK_TIMEOUT_MS);
   return { cli, version: probe.version, loginStatus };
 }
 
@@ -152,11 +159,24 @@ function agentLine(kind, a) {
 async function prepareRun(deps, args, run = newRun()) {
   const cfg = loadConfig(deps);
   if (!cfg.ok) { deps.out(`설정 파일 오류: ${cfg.reason}`); return { exit: EXIT.ABORTED }; }
-  const config = cfg.config;
   const runId = deps.uuid();
-  const startedAt = deps.now().toISOString();
   const tempDir = path.join(deps.tempRoot, runId);
   fs.mkdirSync(tempDir, { recursive: true });
+  // 임시 폴더를 만든 뒤의 예상하지 못한 오류도 정리하고 정해진 코드로 끝낸다.
+  try {
+    return await prepareInTemp(deps, args, run, cfg.config, runId, tempDir);
+  } catch (e) {
+    deps.out(`예상하지 못한 오류로 멈춥니다 (${errCode(e)})`);
+    try { deps.removeDir(tempDir); } catch {
+      deps.out(`정리 실패로 임시 사본 1개가 남았습니다: ${showPath(deps, tempDir)}`);
+      return { exit: EXIT.CLEANUP_FAILED };
+    }
+    return { exit: run.controller.signal.aborted ? EXIT.INTERRUPTED : EXIT.ABORTED };
+  }
+}
+
+async function prepareInTemp(deps, args, run, config, runId, tempDir) {
+  const startedAt = deps.now().toISOString();
   fs.writeFileSync(path.join(tempDir, 'run.lock'), `${JSON.stringify({ runId, pid: process.pid, startedAt })}\n`);
   const controller = run.controller;
   const ctx = makeGitContext(tempDir, deps.env, controller.signal);
@@ -222,7 +242,8 @@ async function prepareRun(deps, args, run = newRun()) {
     try {
       await git.makeReviewCopy(ctx, deps.repo, state.workBranch, state.commit, copy, state.requestPath, req.bytes);
     } catch (e) {
-      return abortEarly(`검수용 사본을 만들지 못했습니다: ${String(e && e.message).replace(/^copy_failed: /, '')}`);
+      const step = /^copy_failed: ([a-z_]+)$/.exec(String(e && e.message));
+      return abortEarly(`검수용 사본을 만들지 못했습니다: ${step ? step[1] : errCode(e)}`);
     }
     const auth = agents.checkAuth(kind, { env, homedir: deps.homedir, cwd: copy, ignoreUserConfig: config.useIgnoreUserConfig, loginStatus: ready[kind].loginStatus });
     if (!auth.ok) {
@@ -404,17 +425,33 @@ function scanPublish(pc) {
   return scan.scanFiles(texts, pc.scanOpts);
 }
 
-// 새 보관본은 옆 폴더에 다 쓴 뒤 바꿔 넣는다. 쓰다 실패해도 이전 보관본이 먼저 사라지지 않는다.
+// Windows에서 백신·색인이 방금 쓴 폴더를 잠깐 잡으면 rename이 실패한다. 짧게 몇 번 다시 한다.
+function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e && e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (i + 1));
+    }
+  }
+}
+
+// 새 보관본은 옆 폴더에 다 쓴 뒤 바꿔 넣는다. 바꿔 넣다 실패하면 이전 보관본을 되돌린다.
 function keepPending(deps, runId, files) {
   const root = path.join(deps.dataRoot, 'review-pending');
   const dir = path.join(root, runId);
   const next = path.join(root, `.${runId}.new`);
+  const old = path.join(root, `.${runId}.old`);
   fs.rmSync(next, { recursive: true, force: true });
   fs.mkdirSync(next, { recursive: true });
   const allowed = new Set(['codex.md', 'gemini.md', 'run.json']);
   for (const f of files) if (allowed.has(f.name)) fs.writeFileSync(path.join(next, f.name), f.bytes);
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.renameSync(next, dir);
+  const hadOld = fs.existsSync(dir);
+  if (hadOld) { fs.rmSync(old, { recursive: true, force: true }); renameRetry(dir, old); }
+  try { renameRetry(next, dir); } catch (e) {
+    if (hadOld) { try { renameRetry(old, dir); } catch { /* .old에 남는다. 다음 정리 때 지운다 */ } }
+    throw e;
+  }
+  if (hadOld) { try { fs.rmSync(old, { recursive: true, force: true }); } catch { /* 다음 정리 때 지운다 */ } }
 }
 
 function toPublishContext(state, prepared, url) {
@@ -543,7 +580,8 @@ function printPublishOutcome(deps, runId, out) {
   }
   if (out.publish.state === 'push_denied') deps.out('결과 브랜치에 올릴 권한이 없습니다.');
   else deps.out(`게시하지 못했습니다: ${out.publish.state}${out.publish.reason ? ` (${out.publish.reason})` : ''}`);
-  if (out.checkFirst) deps.out(`올라갔는지 알 수 없습니다. 결과 브랜치를 확인한 뒤, 없으면 review.ps1 -Publish ${runId}`);
+  if (out.checkFirst && out.kept) deps.out(`올라갔는지 알 수 없습니다. 결과 브랜치를 확인한 뒤, 없으면 review.ps1 -Publish ${runId}`);
+  else if (out.checkFirst) deps.out('올라갔는지 알 수 없습니다. 결과 브랜치를 확인해 주세요. 결과를 보관하지 못했으니, 없으면 새로 실행해 주세요.');
   else if (out.kept) deps.out(`보관했습니다. 다시 올리려면 review.ps1 -Publish ${runId}`);
 }
 
@@ -551,12 +589,14 @@ async function runMode(deps, args) {
   const run = newRun();
   installSignal(deps, run);
   const state = await prepareRun(deps, args, run);
-  if (state.exit !== undefined) return run.interrupted ? EXIT.INTERRUPTED : state.exit;
+  // 정리 실패(6)는 중단(130)보다 앞선다.
+  if (state.exit !== undefined) return state.exit === EXIT.CLEANUP_FAILED || !run.interrupted ? state.exit : EXIT.INTERRUPTED;
   state.homedir = deps.homedir;
   let aiExit = EXIT.AI_FAILED;
   let prepared = null;
   let record = null;
   let out;
+  let pc = null;
   let phase = 'before_publish';
   try {
     await runAndJudge(deps, state);
@@ -581,7 +621,7 @@ async function runMode(deps, args) {
         deps.out('작업 저장소의 origin 주소를 읽지 못했습니다');
         out = { publish: { state: 'not_published', folder: null, reason: 'no_origin' }, exit: EXIT.ABORTED, kept: false, silent: true };
       } else {
-        const pc = toPublishContext(state, prepared, url);
+        pc = toPublishContext(state, prepared, url);
         const conf = await confirmPrepared(deps, pc, 'run');
         if (!conf.ok) out = { publish: conf.publish, exit: conf.exit, kept: conf.exit === EXIT.BLOCKED || conf.exit === EXIT.CANCELLED };
         else { phase = 'publishing'; out = await publishPrepared(deps, pc, aiExit); }
@@ -591,9 +631,11 @@ async function runMode(deps, args) {
   } catch (e) {
     // 예상하지 못한 오류: 원문은 보여 주지 않고, 정해진 종료 절차를 그대로 밟는다.
     deps.out(`예상하지 못한 오류로 멈춥니다 (${errCode(e)})`);
+    // 게시 도중이어도 마지막으로 검사를 통과한 답을 보관해야 -Publish로 다시 올릴 수 있다.
     let kept = false;
-    if (prepared && prepared.names.length && phase === 'before_publish') {
-      try { keepPending(deps, state.runId, prepared.files); kept = true; } catch { /* 보관도 못 하면 기록만 남긴다 */ }
+    const files = pc ? pc.files : prepared && prepared.files;
+    if (prepared && prepared.names.length && files) {
+      try { keepPending(deps, state.runId, files); kept = true; } catch { /* 보관도 못 하면 기록만 남긴다 */ }
     }
     out = phase === 'publishing'
       ? { publish: { state: 'unknown', folder: null, reason: 'internal_error' }, exit: EXIT.PUSH_FAILED, kept, checkFirst: true }
@@ -687,7 +729,6 @@ async function publishMode(deps, args) {
   const tempId = deps.uuid();
   const tempDir = path.join(deps.tempRoot, tempId);
   fs.mkdirSync(tempDir, { recursive: true });
-  fs.writeFileSync(path.join(tempDir, 'run.lock'), `${JSON.stringify({ runId: tempId, pid: process.pid, startedAt: deps.now().toISOString() })}\n`);
   const run = newRun();
   installSignal(deps, run);
   const ctx = makeGitContext(tempDir, deps.env, run.controller.signal);
@@ -701,6 +742,7 @@ async function publishMode(deps, args) {
     try { deps.removeDir(p.dir); } catch { deps.out('게시는 끝났지만 보관 폴더를 지우지 못했습니다. 다음 실행 때 다시 정리합니다.'); }
   };
   try {
+    fs.writeFileSync(path.join(tempDir, 'run.lock'), `${JSON.stringify({ runId: tempId, pid: process.pid, startedAt: deps.now().toISOString() })}\n`);
     let url;
     try { url = deps.publishUrl ?? await git.remoteUrl(ctx, deps.repo); } catch { deps.out('작업 저장소의 origin 주소를 읽지 못했습니다'); return finish(EXIT.ABORTED); }
     const o = p.rec.runJson;
@@ -766,8 +808,9 @@ async function checkMode(deps) {
     const cfg = loadConfig(deps);
     // 설정이 틀리면 설치·버전·원격처럼 설정과 무관한 것만 확인하고, 인증 확인과 시험 실행(실제 요청)은 하지 않는다.
     const config = cfg.ok ? cfg.config : lib.validateConfig({ forbiddenTerms: ['-'] }).config;
+    let cfgOk = cfg.ok;
     if (!cfg.ok) failItem('설정', cfg.reason);
-    else if (!(await git.checkBranchName(t.ctx, config.workBranch))) failItem('설정', 'workBranch');
+    else if (!(await git.checkBranchName(t.ctx, config.workBranch))) { cfgOk = false; failItem('설정', 'workBranch'); }
     else pass('설정');
 
     let url = null;
@@ -784,11 +827,11 @@ async function checkMode(deps) {
     fs.mkdirSync(authDir, { recursive: true });
     for (const kind of lib.AGENTS) {
       if (stopped()) break;
-      const pf = await preflight(deps, kind, config, env, t.controller.signal);
+      const pf = await preflight(deps, kind, config, env, t.controller.signal, { login: cfgOk });
       if (stopped()) break;
       if (pf.result) { failItem(kind, `${pf.result.state} ${pf.result.reason || ''}`.trim()); continue; }
       pass(`${kind} (${pf.version})`);
-      if (!cfg.ok) { deps.out(`건너뜀: 인증 ${kind}, 시험 실행 ${kind} (설정 오류)`); continue; }
+      if (!cfgOk) { deps.out(`건너뜀: 인증 ${kind}, 시험 실행 ${kind} (설정 오류)`); continue; }
       const auth = agents.checkAuth(kind, { env, homedir: deps.homedir, cwd: authDir, ignoreUserConfig: config.useIgnoreUserConfig, loginStatus: pf.loginStatus });
       if (!auth.ok) { failItem(`인증 ${kind}`, auth.reason); continue; }
       pass(`인증 ${kind}`);
@@ -807,6 +850,8 @@ async function checkMode(deps) {
       const j = agents.judgeRun(kind, raw, text, ['OK']);
       if (j.state === 'ok') pass(`시험 실행 ${kind}`); else failItem(`시험 실행 ${kind}`, `${j.state}${j.reason ? ` ${j.reason}` : ''}`);
     }
+  } catch (e) {
+    failItem('사전 확인', `예상하지 못한 오류 (${errCode(e)})`);
   } finally {
     t.controller.abort();
   }

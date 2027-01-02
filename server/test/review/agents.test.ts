@@ -71,7 +71,7 @@ test('resolveCli rejects an unknown kind', () => {
 test('probeCli reports a missing Codex platform package from --version', async () => {
   const cli = runnableFor('codex');
   expect(await agents.probeCli('codex', cli, realRunCli, { ...process.env, FAKE_NO_PLATFORM: '1' })).toMatchObject({ ok: false, state: 'cli_missing', reason: 'no_platform_package' });
-  expect(await agents.probeCli('codex', cli, realRunCli, process.env)).toEqual({ ok: true, version: 'fake-codex 0.0.0' });
+  expect(await agents.probeCli('codex', cli, realRunCli, process.env)).toEqual({ ok: true, version: '0.0.0' });
 });
 test('resolveCli reports cli_missing when not on PATH', () => {
   expect(agents.resolveCli('gemini', { PATH: tempDir() }, 'win32')).toMatchObject({ ok: false, state: 'cli_missing', reason: 'not_on_path' });
