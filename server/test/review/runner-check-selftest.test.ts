@@ -9,7 +9,9 @@ afterEach(() => { git.setGitObserver(null); git.setGitResultOverride(null); });
 
 const selfTestRoot = (d: TestDeps) => {
   const line = d.lines.find((l) => l.startsWith('자체 시험 폴더: '));
-  return line!.slice('자체 시험 폴더: '.length);
+  // 화면에는 사용자 폴더를 가린 경로가 나온다. 폴더 이름만 꺼내 임시 루트에 붙인다.
+  const shown = line!.slice('자체 시험 폴더: '.length);
+  return join(d.tempRoot, shown.split(/[\\/]/).pop()!);
 };
 
 test('-Check reports each item and never touches the results branch', async () => {
