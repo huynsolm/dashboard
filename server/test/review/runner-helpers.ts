@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from 'vitest';
-import { ROOT, tempDir, makeRepos, installRunnableCli, runnable, g, git, agents, type Repos } from './helpers';
+import { ROOT, tempDir, makeRepos, installRunnableCli, runnable, g, git, agents, isAlive, type Repos } from './helpers';
 
 const require = createRequire(import.meta.url);
 export const runner = require(join(ROOT, 'scripts/review/runner.cjs'));
@@ -82,7 +82,7 @@ export function makeDeps(o: DepsOptions = {}) {
     removeDir: (p: string) => require('node:fs').rmSync(p, { recursive: true, force: true }),
     out: (line: string) => { lines.push(line); },
     onSignal: (h: () => void) => { signalHandler = h; },
-    isPidAlive: () => false,
+    isPidAlive: (pid: number) => isAlive(pid),
     publishUrl: r.results,
     stopAfter: o.stopAfter,
     // 시험 도우미

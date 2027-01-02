@@ -123,7 +123,7 @@ function agentLine(kind, a) {
 }
 
 // 설계 5.3 1–5단계. 게시 직전까지.
-async function prepareRun(deps, args) {
+async function prepareRun(deps, args, run = newRun()) {
   const cfg = loadConfig(deps);
   if (!cfg.ok) { deps.out(`설정 파일 오류: ${cfg.reason}`); return { exit: EXIT.ABORTED }; }
   const config = cfg.config;
@@ -132,15 +132,20 @@ async function prepareRun(deps, args) {
   const tempDir = path.join(deps.tempRoot, runId);
   fs.mkdirSync(tempDir, { recursive: true });
   fs.writeFileSync(path.join(tempDir, 'run.lock'), `${JSON.stringify({ runId, pid: process.pid, startedAt })}\n`);
-  const controller = new AbortController();
+  const controller = run.controller;
   const ctx = makeGitContext(tempDir, deps.env, controller.signal);
   const state = {
     runId, rerunOf: args.rerunOf ?? null, startedAt, finishedAt: null, workBranch: args.fixed ? args.fixed.workBranch : config.workBranch, config,
     commit: null, requestPath: args.request, requestSha256: null, allowed: [],
     agents: { codex: emptyAgent('not_requested'), gemini: emptyAgent('not_requested') },
-    tempDir, ctx, controller, handles: [],
+    tempDir, ctx, controller, handles: run.handles,
   };
-  const abortEarly = (msg) => { deps.out(msg); deps.removeDir(tempDir); return { exit: EXIT.ABORTED }; };
+  const abortEarly = (msg) => {
+    if (controller.signal.aborted) { deps.removeDir(tempDir); return { exit: EXIT.INTERRUPTED }; }
+    deps.out(msg);
+    deps.removeDir(tempDir);
+    return { exit: EXIT.ABORTED };
+  };
   if (!(await git.checkBranchName(ctx, state.workBranch))) return abortEarly('작업 브랜치 이름이 올바르지 않습니다');
 
   // 2. 기준 커밋과 요청문. -Rerun은 기록의 커밋과 요청문 해시를 그대로 쓴다.
@@ -198,6 +203,7 @@ async function prepareRun(deps, args) {
     }
     ready[kind].copy = copy;
   }
+  if (controller.signal.aborted) return abortEarly('');
   state.ready = ready;
   state.env = env;
   return state;
@@ -210,6 +216,7 @@ async function runAndJudge(deps, state) {
   fs.mkdirSync(outDir, { recursive: true });
   const runs = [];
   for (const [kind, r] of Object.entries(state.ready)) {
+    if (state.controller.signal.aborted) break;
     const outFile = kind === 'codex' ? path.join(outDir, 'codex.md') : undefined;
     const p = {
       cli: r.cli, args: agents.buildArgs(kind, { copyDir: r.copy, outFile, ignoreUserConfig: state.config.useIgnoreUserConfig }),
@@ -236,11 +243,71 @@ function allRequestedOk(state, args) {
   return requested.every((k) => state.agents[k].state === 'ok');
 }
 
-function cleanupTemp(deps, state) {
-  const unconfirmed = state.handles.some((h) => h.raw && h.raw.killConfirmed === false);
-  if (unconfirmed) return false;
-  deps.removeDir(state.tempDir);
-  return true;
+// ---- 중단, 정리, 종료 코드 (Task 9) ----
+function newRun() {
+  return { controller: new AbortController(), interrupted: false, noted: false, handles: [] };
+}
+
+// SIGINT: 첫 번째는 종료 절차 1–2단계(중단 신호, 모든 핸들 kill), 두 번째부터는 한 줄만 알린다.
+function installSignal(deps, run) {
+  deps.onSignal(() => {
+    if (run.interrupted) {
+      if (!run.noted) { run.noted = true; deps.out('정리 중입니다'); }
+      return;
+    }
+    run.interrupted = true;
+    deps.out('중단합니다. 실행 중인 작업을 끝냅니다.');
+    run.controller.abort();
+    for (const h of run.handles) h.kill().catch(() => false);
+  });
+}
+
+const EXIT_RANK = [EXIT.INTERRUPTED, EXIT.BLOCKED, EXIT.PUSH_FAILED, EXIT.CANCELLED, EXIT.ABORTED, EXIT.AI_FAILED, EXIT.OK];
+function decideExit(p) {
+  const cands = [];
+  if (p.interrupted) cands.push(EXIT.INTERRUPTED);
+  if (p.publishExit !== null && p.publishExit !== undefined) cands.push(p.publishExit);
+  if (p.aiExit !== null && p.aiExit !== undefined) cands.push(p.aiExit);
+  const original = EXIT_RANK.find((c) => cands.includes(c)) ?? EXIT.OK;
+  return { code: p.cleanupFailed ? EXIT.CLEANUP_FAILED : original, original };
+}
+
+// 종료 절차 2·4단계: 모든 핸들의 종료를 확인하고, 확인되면 임시 폴더를 지운다.
+async function cleanupRun(deps, state, run) {
+  const kills = await Promise.all(run.handles.map((h) => h.kill().catch(() => false)));
+  if (kills.every(Boolean)) {
+    try { deps.removeDir(state.tempDir); return { failed: false, left: 0 }; } catch { /* 아래에서 남은 사본을 센다 */ }
+  }
+  let left = 0;
+  for (const kind of lib.AGENTS) if (fs.existsSync(path.join(state.tempDir, kind))) left++;
+  try { left += fs.readdirSync(state.tempDir).filter((n) => /^publish-\d+$/.test(n)).length; } catch { /* 없음 */ }
+  return { failed: true, left: Math.max(left, 1) };
+}
+
+// 예전 폴더 자동 정리(설계 5.3-8). 판단할 수 없으면 건너뛴다.
+function cleanOld(deps, currentRunId) {
+  const nowMs = Date.now();
+  const sweep = (dir, classify) => {
+    let names;
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const name of names) {
+      const kind = classify(name);
+      if (!kind) continue;
+      const p = path.join(dir, name);
+      let st;
+      try { st = fs.lstatSync(p); } catch { continue; }
+      const entry = { name, isDir: st.isDirectory(), isSymlink: st.isSymbolicLink(), mtimeMs: st.mtimeMs, lock: null };
+      if (kind === 'temp' && entry.isDir && !entry.isSymlink) {
+        try { entry.lock = JSON.parse(fs.readFileSync(path.join(p, 'run.lock'), 'utf8')); } catch { entry.lock = null; }
+      }
+      let ok = false;
+      try { ok = lib.cleanupEligible(kind, entry, nowMs, currentRunId, deps.isPidAlive); } catch { ok = false; }
+      if (ok) { try { deps.removeDir(p); } catch { /* 다음 실행 때 다시 */ } }
+    }
+  };
+  sweep(deps.tempRoot, (n) => (lib.isUuid(n) ? 'temp' : /-preview$/.test(n) ? 'preview' : null));
+  sweep(path.join(deps.dataRoot, 'review-pending'), () => 'pending');
+  sweep(path.join(deps.dataRoot, 'review-runs'), () => 'record');
 }
 
 // ---- 게시 (설계 5.3-6, 5.3-7) ----
@@ -253,8 +320,9 @@ const folderOf = (base) => `reviews/${base}`;
 const messageFor = (folder) => `review: ${folder.replace(/^reviews\//, '')}`;
 
 function writeRunRecord(deps, runId, runJsonText, allSha256, exit, publish) {
+  const e = typeof exit === 'number' ? { code: exit, original: exit } : exit;
   fs.mkdirSync(path.join(deps.dataRoot, 'review-runs'), { recursive: true });
-  fs.writeFileSync(recordPath(deps, runId), lib.buildRunRecord(runJsonText, { allSha256, exit: { code: exit, original: exit }, publish }));
+  fs.writeFileSync(recordPath(deps, runId), lib.buildRunRecord(runJsonText, { allSha256, exit: e, publish }));
 }
 
 // 답 바이트에서 run.json과 전체 해시를 만든다(설계 5.3-6-4의 해시 순서).
@@ -437,38 +505,54 @@ function printPublishOutcome(deps, runId, out) {
 }
 
 async function runMode(deps, args) {
-  const state = await prepareRun(deps, args);
-  if (state.exit !== undefined) return state.exit;
+  const run = newRun();
+  installSignal(deps, run);
+  const state = await prepareRun(deps, args, run);
+  if (state.exit !== undefined) return run.interrupted ? EXIT.INTERRUPTED : state.exit;
   state.homedir = deps.homedir;
-  deps.onSignal(() => state.controller.abort());
   await runAndJudge(deps, state);
-  for (const h of state.handles) h.raw = await h.done;
   for (const kind of lib.AGENTS) deps.out(agentLine(kind, state.agents[kind]));
-  const okExit = allRequestedOk(state, args) ? EXIT.OK : EXIT.AI_FAILED;
-  if (deps.stopAfter === 'judge') { cleanupTemp(deps, state); return okExit; }
+  const aiExit = allRequestedOk(state, args) ? EXIT.OK : EXIT.AI_FAILED;
+  if (deps.stopAfter === 'judge') {
+    const c = await cleanupRun(deps, state, run);
+    return decideExit({ aiExit, publishExit: null, interrupted: run.interrupted, cleanupFailed: c.failed }).code;
+  }
 
   const prepared = await preparePublish(deps, state);
-  if (!prepared.names.length) {
-    writeRunRecord(deps, state.runId, prepared.runJsonText, prepared.allSha256, okExit, { state: 'not_published', folder: null, reason: 'no_ok_agent' });
-    deps.out('성공한 AI가 없어 게시하지 않습니다.');
-    cleanupTemp(deps, state);
-    return okExit;
-  }
-  let url;
-  try { url = deps.publishUrl ?? await git.remoteUrl(state.ctx, deps.repo); } catch {
-    deps.out('작업 저장소의 origin 주소를 읽지 못했습니다');
-    cleanupTemp(deps, state);
-    return EXIT.ABORTED;
-  }
-  const pc = toPublishContext(state, prepared, url);
-  const conf = await confirmPrepared(deps, pc, 'run');
+  let record = { runJsonText: prepared.runJsonText, allSha256: prepared.allSha256 };
   let out;
-  if (!conf.ok) out = { publish: conf.publish, exit: conf.exit, kept: conf.exit === EXIT.BLOCKED || conf.exit === EXIT.CANCELLED };
-  else out = await publishPrepared(deps, pc, okExit);
-  writeRunRecord(deps, state.runId, pc.runJsonText, pc.allSha256, out.exit, out.publish);
-  printPublishOutcome(deps, state.runId, out);
-  cleanupTemp(deps, state);
-  return out.exit;
+  if (run.interrupted) {
+    out = { publish: { state: 'not_published', folder: null, reason: 'aborted' }, exit: EXIT.INTERRUPTED, kept: false };
+  } else if (!prepared.names.length) {
+    deps.out('성공한 AI가 없어 게시하지 않습니다.');
+    out = { publish: { state: 'not_published', folder: null, reason: 'no_ok_agent' }, exit: null, kept: false, silent: true };
+  } else {
+    let url = null;
+    try { url = deps.publishUrl ?? await git.remoteUrl(state.ctx, deps.repo); } catch { url = null; }
+    if (!url) {
+      deps.out('작업 저장소의 origin 주소를 읽지 못했습니다');
+      out = { publish: { state: 'not_published', folder: null, reason: 'no_origin' }, exit: EXIT.ABORTED, kept: false, silent: true };
+    } else {
+      const pc = toPublishContext(state, prepared, url);
+      const conf = await confirmPrepared(deps, pc, 'run');
+      if (!conf.ok) out = { publish: conf.publish, exit: conf.exit, kept: conf.exit === EXIT.BLOCKED || conf.exit === EXIT.CANCELLED };
+      else out = await publishPrepared(deps, pc, aiExit);
+      record = { runJsonText: pc.runJsonText, allSha256: pc.allSha256 };
+    }
+  }
+  // 종료 절차 3–5단계: 게시가 끝난 뒤 정리하고, 기록은 여기 한 곳에서만 쓴다.
+  const c = await cleanupRun(deps, state, run);
+  const ex = decideExit({ aiExit, publishExit: out.exit, interrupted: run.interrupted, cleanupFailed: c.failed });
+  writeRunRecord(deps, state.runId, record.runJsonText, record.allSha256, ex, out.publish);
+  if (c.failed) {
+    if (out.publish.state === 'published') { deps.out('검수 결과 게시 완료'); deps.out(`게시 폴더: ${out.publish.folder}`); deps.out('다시 게시할 필요는 없습니다'); }
+    else if (!out.silent) printPublishOutcome(deps, state.runId, out);
+    deps.out(`정리 실패로 임시 사본 ${c.left}개가 남았습니다: ${state.tempDir}`);
+  } else if (!out.silent) {
+    printPublishOutcome(deps, state.runId, out);
+  }
+  if (run.interrupted) deps.out('사용자가 중단했습니다.');
+  return ex.code;
 }
 
 function readRecord(deps, runId) {
@@ -542,10 +626,13 @@ async function publishMode(deps, args) {
   const tempDir = path.join(deps.tempRoot, tempId);
   fs.mkdirSync(tempDir, { recursive: true });
   fs.writeFileSync(path.join(tempDir, 'run.lock'), `${JSON.stringify({ runId: tempId, pid: process.pid, startedAt: deps.now().toISOString() })}\n`);
-  const controller = new AbortController();
-  const ctx = makeGitContext(tempDir, deps.env, controller.signal);
-  deps.onSignal(() => controller.abort());
-  const finish = (exit) => { deps.removeDir(tempDir); return exit; };
+  const run = newRun();
+  installSignal(deps, run);
+  const ctx = makeGitContext(tempDir, deps.env, run.controller.signal);
+  const finish = (exit) => {
+    try { deps.removeDir(tempDir); } catch { deps.out(`정리 실패로 임시 사본 1개가 남았습니다: ${tempDir}`); return EXIT.CLEANUP_FAILED; }
+    return run.interrupted && exit !== EXIT.OK ? EXIT.INTERRUPTED : exit;
+  };
   let url;
   try { url = deps.publishUrl ?? await git.remoteUrl(ctx, deps.repo); } catch { deps.out('작업 저장소의 origin 주소를 읽지 못했습니다'); return finish(EXIT.ABORTED); }
   const o = p.rec.runJson;
@@ -731,6 +818,7 @@ async function main(argv, overrides) {
   const deps = { ...defaultDeps(), ...(overrides || {}) };
   const args = lib.parseArgs(argv);
   if (args.error) { deps.out(args.error); return EXIT.ABORTED; }
+  if (['run', 'rerun', 'publish'].includes(args.mode)) { try { cleanOld(deps, args.runId ?? null); } catch { /* 정리 실패는 실행을 막지 않는다 */ } }
   if (args.mode === 'run') return runMode(deps, args);
   if (args.mode === 'rerun') return rerunMode(deps, args);
   if (args.mode === 'publish') return publishMode(deps, args);
@@ -740,6 +828,6 @@ async function main(argv, overrides) {
   return EXIT.ABORTED;
 }
 
-module.exports = { SELFTEST_CASES, main, prepareRun, runAndJudge, buildPrompt, defaultDeps, MSG, preparePublish, toPublishContext, confirmPrepared, publishPrepared, keepPending, mapPublish };
+module.exports = { SELFTEST_CASES, decideExit, cleanOld, main, prepareRun, runAndJudge, buildPrompt, defaultDeps, MSG, preparePublish, toPublishContext, confirmPrepared, publishPrepared, keepPending, mapPublish };
 
 if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c));
