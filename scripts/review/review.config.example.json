@@ -1,0 +1,11 @@
+{
+  "workBranch": "claude/bold-mccarthy-pqbsjw",
+  "timeoutMinutes": 30,
+  "forbiddenTerms": ["고객A", "회사A"],
+  "forbiddenHosts": ["internal.example.invalid"],
+  "forbiddenLinkHosts": [],
+  "allowedValues": [],
+  "publicHosts": [],
+  "confirmBeforePublish": true,
+  "useIgnoreUserConfig": false
+}

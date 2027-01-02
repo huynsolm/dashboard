@@ -685,7 +685,7 @@ async function checkMode(deps) {
     const gv = await git.runGit(t.ctx, 'local', ['--version'], { cwd: t.dir, timeoutMs: PRECHECK_TIMEOUT_MS });
     if (gv.code === 0) pass(`git (${gv.stdout.trim().replace(/^git version /, '')})`); else failItem('git', 'not_found');
     const major = Number(process.versions.node.split('.')[0]);
-    if (major >= 20) pass(`node (${process.versions.node})`); else failItem('node', 'too_old');
+    if (major >= 22) pass(`node (${process.versions.node})`); else failItem('node', 'too_old');
 
     const cfg = loadConfig(deps);
     const config = cfg.ok ? cfg.config : lib.validateConfig({ forbiddenTerms: ['-'] }).config;

@@ -6,11 +6,15 @@ on:
     paths:
       - 'web/public/agent/**'
       - 'server/test/agent/**'
+      - 'scripts/review/**'
+      - 'server/test/review/**'
       - '.github/workflows/agent-windows.yml'
   pull_request:
     paths:
       - 'web/public/agent/**'
       - 'server/test/agent/**'
+      - 'scripts/review/**'
+      - 'server/test/review/**'
       - '.github/workflows/agent-windows.yml'
   workflow_dispatch:
 
@@ -30,16 +34,27 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Agent tests
         working-directory: server
-        run: npx vitest run test/agent
+        run: npx vitest run test/agent test/review
       - name: Windows PowerShell 5.1 parse check
         shell: powershell
         run: |
           $PSVersionTable.PSVersion.ToString()
           $failed = $false
-          foreach ($f in @('web/public/agent/install.ps1', 'web/public/agent/uninstall.ps1')) {
+          foreach ($f in @('web/public/agent/install.ps1', 'web/public/agent/uninstall.ps1', 'scripts/review/review.ps1')) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) { $failed = $true; $errors | ForEach-Object { Write-Host "$f : $($_.Extent.StartLineNumber): $($_.Message)" } }
             else { Write-Host "$f : ok" }
           }
           if ($failed) { exit 1 }
+      # 검수 실행기 자체 시험: 가짜 CLI와 임시 로컬 저장소만 쓴다. 실제 AI·원격·사용자 설정은 쓰지 않는다.
+      - name: Review runner self-test (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          ./scripts/review/review.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Review runner self-test (PowerShell 7)
+        shell: pwsh
+        run: |
+          ./scripts/review/review.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
