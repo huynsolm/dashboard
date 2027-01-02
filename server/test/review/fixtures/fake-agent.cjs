@@ -27,8 +27,10 @@ function phaseOf(kind, args) {
   return 'review';
 }
 
+let STDIN_TEXT = '';
 function answer(kind, extra = '') {
-  const verdict = process.env.FAKE_VERDICT || '그대로';
+  // -Check 시험 실행은 "판정: OK 라고만 답하세요"를 보낸다.
+  const verdict = /판정: OK 라고만/.test(STDIN_TEXT) ? 'OK' : (process.env.FAKE_VERDICT || '그대로');
   return `# fake ${kind}\n\n- 판정: ${verdict}\n${extra}`;
 }
 
@@ -60,6 +62,7 @@ async function main(kind) {
     return Number(env.FAKE_LOGIN_CODE ?? 0);
   }
   const mode = env.FAKE_MODE || 'ok';
+  if (mode === 'ok') STDIN_TEXT = (await readStdin()).toString('utf8');
   const ready = () => { if (env.FAKE_READY) fs.writeFileSync(env.FAKE_READY, String(process.pid)); };
   switch (mode) {
     case 'ok': emit(kind, args, answer(kind)); return 0;

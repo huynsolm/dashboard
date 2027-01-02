@@ -58,6 +58,7 @@ function defaultDeps() {
     publishUrl: undefined,
     stopAfter: undefined,
     selfTestCases: undefined,
+    requirePublishUrl: undefined,
   };
 }
 
@@ -404,6 +405,8 @@ function mapPublish(res, okExit) {
 }
 
 async function publishPrepared(deps, pc, okExit) {
+  // -SelfTest: 게시 대상이 시험용 결과 저장소가 아니면 멈춘다.
+  if (deps.requirePublishUrl !== undefined && pc.url !== deps.requirePublishUrl) throw new Error('selftest_url_mismatch');
   const res = await git.publish(pc.ctx, {
     url: pc.url, runId: pc.runId, files: pc.files, expectedSha256: pc.allSha256, folderBase: pc.folderBase,
     commitMessageFor: messageFor, scanOpts: pc.scanOpts, workDir: path.join(pc.tempDir, 'publish'),
@@ -572,6 +575,158 @@ async function publishMode(deps, args) {
   return finish(out.exit);
 }
 
+// ---- 사전 확인 -Check (설계 5.6) ----
+const TRIAL_PROMPT = '판정: OK 라고만 답하세요\n';
+const TRIAL_TIMEOUT_MS = 2 * 60e3;
+
+function makeTempRun(deps) {
+  const id = deps.uuid();
+  const dir = path.join(deps.tempRoot, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'run.lock'), `${JSON.stringify({ runId: id, pid: process.pid, startedAt: deps.now().toISOString() })}\n`);
+  const controller = new AbortController();
+  return { id, dir, controller, ctx: makeGitContext(dir, deps.env, controller.signal) };
+}
+
+async function checkMode(deps) {
+  let allOk = true;
+  const pass = (item) => deps.out(`통과: ${item}`);
+  const failItem = (item, why) => { allOk = false; deps.out(`실패: ${item} ${why}`); };
+  const t = makeTempRun(deps);
+  deps.onSignal(() => t.controller.abort());
+  try {
+    const gv = await git.runGit(t.ctx, 'local', ['--version'], { cwd: t.dir, timeoutMs: PRECHECK_TIMEOUT_MS });
+    if (gv.code === 0) pass(`git (${gv.stdout.trim().replace(/^git version /, '')})`); else failItem('git', 'not_found');
+    const major = Number(process.versions.node.split('.')[0]);
+    if (major >= 20) pass(`node (${process.versions.node})`); else failItem('node', 'too_old');
+
+    const cfg = loadConfig(deps);
+    const config = cfg.ok ? cfg.config : lib.validateConfig({ forbiddenTerms: ['-'] }).config;
+    if (!cfg.ok) failItem('설정', cfg.reason);
+    else if (!(await git.checkBranchName(t.ctx, config.workBranch))) failItem('설정', 'workBranch');
+    else pass('설정');
+
+    let url = null;
+    try { url = deps.publishUrl ?? await git.remoteUrl(t.ctx, deps.repo); } catch { failItem('원격 읽기', 'no_origin'); }
+    if (url) {
+      const ls = await git.runGit(t.ctx, 'remote', ['ls-remote', url, `refs/heads/${lib.RESULTS_BRANCH}`], { cwd: t.dir, timeoutMs: PRECHECK_TIMEOUT_MS });
+      if (ls.code === 0) pass(`원격 읽기 (${lib.displayRemote(url)})`); else failItem('원격 읽기', 'unreachable');
+      const push = await git.checkPushable(t.ctx, url, path.join(t.dir, 'push-check'));
+      if (push.ok) pass('push 사전 검사'); else failItem('push 사전 검사', push.reason);
+    }
+
+    const env = agents.childEnv(deps.env);
+    const authDir = path.join(t.dir, 'auth-empty');
+    fs.mkdirSync(authDir, { recursive: true });
+    for (const kind of lib.AGENTS) {
+      const pf = await preflight(deps, kind, config, env);
+      if (pf.result) { failItem(kind, `${pf.result.state} ${pf.result.reason || ''}`.trim()); continue; }
+      pass(`${kind} (${pf.version})`);
+      const auth = agents.checkAuth(kind, { env, homedir: deps.homedir, cwd: authDir, ignoreUserConfig: config.useIgnoreUserConfig, loginStatus: pf.loginStatus });
+      if (!auth.ok) { failItem(`인증 ${kind}`, auth.reason); continue; }
+      pass(`인증 ${kind}`);
+      const trialDir = path.join(t.dir, `trial-${kind}`);
+      fs.mkdirSync(trialDir, { recursive: true });
+      const outFile = kind === 'codex' ? path.join(t.dir, 'trial-codex.md') : undefined;
+      const h = deps.runAgent(kind, {
+        cli: pf.cli, args: agents.buildArgs(kind, { copyDir: trialDir, outFile, ignoreUserConfig: config.useIgnoreUserConfig }),
+        cwd: trialDir, env, prompt: TRIAL_PROMPT, timeoutMs: TRIAL_TIMEOUT_MS, outFile, signal: t.controller.signal,
+      });
+      const raw = await h.promise;
+      let text = null;
+      if (outFile) { try { text = fs.readFileSync(outFile, 'utf8'); } catch { text = null; } }
+      const j = agents.judgeRun(kind, raw, text, ['OK']);
+      if (j.state === 'ok') pass(`시험 실행 ${kind}`); else failItem(`시험 실행 ${kind}`, `${j.state}${j.reason ? ` ${j.reason}` : ''}`);
+    }
+  } finally {
+    deps.removeDir(t.dir);
+  }
+  return allOk ? EXIT.OK : EXIT.ABORTED;
+}
+
+// ---- 자체 시험 -SelfTest (설계 5.6) ----
+const SELFTEST_CASES = [
+  { name: '정상', mode: 'ok', confirm: 'yes', expectExit: 0, expectPublished: true },
+  { name: '금지 값', mode: 'leak', confirm: 'yes', expectExit: 2, expectPublished: false },
+  { name: '거절', mode: 'ok', confirm: 'no', expectExit: 4, expectPublished: false },
+  { name: '입력 종료', mode: 'ok', confirm: 'eof', expectExit: 4, expectPublished: false },
+];
+const SELFTEST_BRANCH = 'selftest';
+const SELFTEST_REQUEST = 'docs/review-request-selftest.md';
+const SELFTEST_REQUEST_TEXT = '# 자체 시험\n\n## 답변 형식\n\n```\n- 판정: 통과 / 실패\n```\n';
+
+async function selfTestMode(deps) {
+  const root = path.join(deps.tempRoot, `selftest-${deps.uuid()}`);
+  const home = path.join(root, 'home');
+  fs.mkdirSync(path.join(home, '.gemini'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.gemini', 'settings.json'), '{ "selectedAuthType": "oauth-personal" }\n');
+  fs.writeFileSync(path.join(home, '.gitconfig'), '');
+  deps.out(`자체 시험 폴더: ${root}`);
+  const env = { ...deps.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config') };
+  for (const k of Object.keys(env)) if (/^(HOME|USERPROFILE|CODEX_HOME|XDG_CONFIG_HOME)$/i.test(k) && !['HOME', 'USERPROFILE', 'CODEX_HOME', 'XDG_CONFIG_HOME'].includes(k)) delete env[k];
+  const setupDir = path.join(root, 'setup');
+  fs.mkdirSync(setupDir, { recursive: true });
+  const ctx = makeGitContext(setupDir, env, new AbortController().signal);
+  const run = async (mode, args, cwd) => {
+    const r = await git.runGit(ctx, mode, args, { cwd, timeoutMs: PRECHECK_TIMEOUT_MS });
+    if (r.code !== 0) throw new Error(`selftest_setup: ${args[0]}`);
+    return r;
+  };
+  let allOk = true;
+  try {
+    const origin = path.join(root, 'origin.git');
+    const results = path.join(root, 'results.git');
+    const work = path.join(root, 'work');
+    await run('local', ['init', '-q', '--bare', origin], root);
+    await run('local', ['init', '-q', '--bare', results], root);
+    await run('local', ['init', '-q', work], root);
+    await run('local', ['checkout', '-q', '-b', SELFTEST_BRANCH], work);
+    fs.mkdirSync(path.join(work, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(work, ...SELFTEST_REQUEST.split('/')), SELFTEST_REQUEST_TEXT);
+    await run('local', ['add', '--', SELFTEST_REQUEST], work);
+    await run('local', ['commit', '-q', '--no-verify', '-m', 'selftest'], work);
+    await run('local', ['remote', 'add', 'origin', origin], work);
+    await run('remote', ['push', '-q', '--no-verify', 'origin', `HEAD:refs/heads/${SELFTEST_BRANCH}`], work);
+
+    const agent = { ok: true, command: process.execPath, prefixArgs: [path.join(__dirname, 'selftest-agent.cjs')] };
+    const cases = deps.selfTestCases || SELFTEST_CASES;
+    for (const [i, c] of cases.entries()) {
+      const dataRoot = path.join(root, `data-${i}`);
+      fs.mkdirSync(dataRoot, { recursive: true });
+      fs.writeFileSync(path.join(dataRoot, 'review.config.json'), `${JSON.stringify({ workBranch: SELFTEST_BRANCH, forbiddenTerms: ['selftest-term'] })}\n`);
+      const head = async () => {
+        const r = await git.runGit(ctx, 'remote', ['ls-remote', results, `refs/heads/${lib.RESULTS_BRANCH}`], { cwd: root, timeoutMs: PRECHECK_TIMEOUT_MS });
+        return r.stdout.trim();
+      };
+      const before = await head();
+      const caseDeps = {
+        ...deps, env, homedir: home, tempRoot: path.join(root, 'temp'), dataRoot, repo: work, publishUrl: results, requirePublishUrl: results,
+        uuid: () => crypto.randomUUID(),
+        resolveCli: (kind) => ({ ...agent, prefixArgs: [...agent.prefixArgs, kind] }),
+        runAgent: (kind, p) => agents.runAgent(kind, { ...p, env: { ...p.env, SELFTEST_MODE: c.mode } }),
+        runCli: agents.runCli,
+        confirm: async () => c.confirm,
+        out: () => {},
+        onSignal: () => {},
+        stopAfter: undefined,
+      };
+      fs.mkdirSync(caseDeps.tempRoot, { recursive: true });
+      let exit;
+      try { exit = await runMode(caseDeps, { mode: 'run', request: SELFTEST_REQUEST }); } catch { exit = -1; }
+      const published = (await head()) !== before;
+      if (exit === c.expectExit && published === c.expectPublished) deps.out(`통과: ${c.name}`);
+      else { allOk = false; deps.out(`실패: ${c.name} (종료 코드 ${exit}, 게시 ${published})`); }
+    }
+  } catch (e) {
+    allOk = false;
+    deps.out(`실패: 자체 시험 준비 (${String(e && e.message)})`);
+  } finally {
+    try { deps.removeDir(root); } catch { deps.out('자체 시험 폴더를 지우지 못했습니다'); }
+  }
+  return allOk ? EXIT.OK : EXIT.AI_FAILED;
+}
+
 async function main(argv, overrides) {
   const deps = { ...defaultDeps(), ...(overrides || {}) };
   const args = lib.parseArgs(argv);
@@ -579,10 +734,12 @@ async function main(argv, overrides) {
   if (args.mode === 'run') return runMode(deps, args);
   if (args.mode === 'rerun') return rerunMode(deps, args);
   if (args.mode === 'publish') return publishMode(deps, args);
+  if (args.mode === 'check') return checkMode(deps);
+  if (args.mode === 'selftest') return selfTestMode(deps);
   deps.out('이 모드는 아직 지원하지 않습니다');
   return EXIT.ABORTED;
 }
 
-module.exports = { main, prepareRun, runAndJudge, buildPrompt, defaultDeps, MSG, preparePublish, toPublishContext, confirmPrepared, publishPrepared, keepPending, mapPublish };
+module.exports = { SELFTEST_CASES, main, prepareRun, runAndJudge, buildPrompt, defaultDeps, MSG, preparePublish, toPublishContext, confirmPrepared, publishPrepared, keepPending, mapPublish };
 
 if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c));
