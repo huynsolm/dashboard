@@ -9,6 +9,7 @@ export const ROOT = resolve(__dirname, '../../..');
 const mod = (name: string) => require(join(ROOT, 'scripts/review', name));
 
 export const lib = mod('lib.cjs');
+export const scan = mod('scan.cjs');
 
 export function tempDir(prefix = 'biny-review-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
