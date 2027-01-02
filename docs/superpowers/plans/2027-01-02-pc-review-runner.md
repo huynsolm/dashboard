@@ -139,6 +139,11 @@
     - Ruling: PID가 살아 있으면 시작 시각을 확인하지 않고 항상 `false`로 둡니다. Windows에서 시작 시각을 싸게 알 수 없고, 설계가 "판단할 수 없으면 건너뜁니다"라고 했기 때문입니다.
   - `buildRunRecord(runJsonText: string, extra: { allSha256: Record<string,string>, exit: { code: number, original: number }, publish: { state: string, folder: string|null } }) -> string`: 로컬 실행 기록(`review-runs/<id>.json`)입니다. `{ runJson: <run.json 객체>, allSha256, exit, publish }` 형태입니다. `-Rerun`과 `-Publish`는 이 형태만 읽습니다.
   - `parseRunRecord(text: string) -> RunRecord | null`: 형태가 틀리면 `null`입니다.
+    - 실행 기록은 두 부분으로 나뉩니다. `runJson`과 `allSha256`은 **처음 쓸 때 정해지고 다시 바뀌지 않습니다**. `exit`와 `publish`만 나중에 갱신합니다.
+  - `displayRemote(url: string) -> string`: 게시 대상을 화면과 미리보기에 보여 줄 때 씁니다. 실제 통신에는 원래 주소를 씁니다.
+    - `https://`·`ssh://` URL: 사용자 정보, 비밀번호, 쿼리, 조각을 뺍니다. 호스트가 `github.com`이면 `<owner>/<repo>`만 남깁니다.
+    - `git@host:owner/repo.git` 형태: `<owner>/<repo>`만 남깁니다.
+    - 로컬 경로(절대 경로, `file://`): `<로컬 저장소>`로 바꿉니다.
   - 상수 `EXIT = { OK:0, AI_FAILED:1, BLOCKED:2, PUSH_FAILED:3, CANCELLED:4, ABORTED:5, CLEANUP_FAILED:6, INTERRUPTED:130 }`, `RESULTS_BRANCH = 'review-results'`, `RUNNER_VERSION = '1.0.0'`
 - `server/test/review/helpers.ts`가 내보내는 것(뒤 작업에서 씁니다):
   - `lib`, `scan`, `git`, `agents`, `runner`: `createRequire`로 불러온 모듈입니다. 아직 없는 모듈은 해당 작업에서 더합니다.
@@ -248,6 +253,14 @@ test('cleanupEligible preview, pending, record use their own names and ages', ()
   expect(lib.cleanupEligible('record', e(`${id}.json`, 31, false), now, 'other', dead)).toBe(true);
   expect(lib.cleanupEligible('record', e(`${id}.json`, 31, true), now, 'other', dead)).toBe(false);
   expect(lib.cleanupEligible('record', e('notes.json', 31, false), now, 'other', dead)).toBe(false);
+});
+test('displayRemote hides credentials and local paths', () => {
+  expect(lib.displayRemote('https://user:tok@github.com/owner-a/repo-a.git?x=1')).toBe('owner-a/repo-a');
+  expect(lib.displayRemote('git@github.com:owner-a/repo-a.git')).toBe('owner-a/repo-a');
+  expect(lib.displayRemote('https://user:pw@git.example.com/a/b.git')).toBe('https://git.example.com/a/b.git');
+  expect(lib.displayRemote('C:\\Users\\kim\\tmp\\results.git')).toBe('<로컬 저장소>');
+  expect(lib.displayRemote('/tmp/x/results.git')).toBe('<로컬 저장소>');
+  expect(lib.displayRemote('file:///tmp/x/results.git')).toBe('<로컬 저장소>');
 });
 test('run record round trip and rejection', () => {
   const t = lib.buildRunRecord(lib.buildRunJson(sampleRunInfo()), { allSha256: { 'run.json': 'a' }, exit: { code: 0, original: 0 }, publish: { state: 'published', folder: 'reviews/x' } });
@@ -429,11 +442,12 @@ git commit -m "검수 실행기: 공개 금지 값 검사(scan.cjs)"
     ```
     - `emptyConfigPath`, `emptyHooksDir`는 호출하는 쪽(runner)이 실행 임시 폴더 안에 만듭니다.
   - `runGit(ctx, mode: 'local'|'remote', args: string[], opts: { cwd: string, timeoutMs?: number, binary?: boolean }) -> Promise<{ code: number, stdout: Buffer|string, stderr: string, aborted: boolean }>`
-    - 비동기 `spawn`, `shell: false`입니다. 모든 git 호출이 이 함수를 거칩니다.
+    - 비동기 `spawn(..., { shell: false, windowsHide: true, detached: process.platform !== 'win32' })`입니다. `detached`가 없으면 Linux에서 프로세스 그룹 종료(`kill(-pid)`)가 실패합니다. 모든 git 호출이 이 함수를 거칩니다.
     - `mode: 'local'`이면 `localEnv(ctx)`와 `LOCAL_FLAGS`, `'remote'`이면 `remoteEnv(ctx)`와 `REMOTE_FLAGS`를 씁니다. 플래그는 `git` 바로 뒤, 하위 명령 앞에 붙입니다.
     - `binary: true`이면 stdout을 `Buffer`로 돌려줍니다. 그 밖에는 UTF-8 문자열입니다.
     - `ctx.signal`이 중단되면 자식을 끝내고(`agents.killTree`와 같은 규칙, 이 파일 안의 `killTree` 복사본) 끝난 것을 확인한 뒤 `aborted: true`로 돌려줍니다. 이미 중단된 신호로 부르면 실행하지 않고 바로 `aborted: true`입니다.
-    - `setGitObserver(fn: (args: string[], cwd: string, mode) => void | null)`: 테스트가 호출을 기록합니다.
+    - 단, `opts.finishOnAbort: true`이면 중단 신호가 와도 자식을 끝내지 않고 `opts.abortGraceMs`(기본 60초)까지 끝나기를 기다립니다. 그 안에 끝나지 않으면 그때 끝냅니다. push만 이 옵션을 씁니다.
+    - `setGitObserver(fn: (args: string[], cwd: string, mode) => void | Promise<void> | null)`: 테스트가 호출을 기록합니다. **자식을 띄우기 직전**에 부르고, Promise를 돌려주면 끝날 때까지 기다린 뒤 띄웁니다. 시험이 명령 실행 전에 상태를 바꿀 수 있게 하려는 것입니다.
   - `localEnv(ctx) -> NodeJS.ProcessEnv`, `remoteEnv(ctx) -> NodeJS.ProcessEnv`: 둘 다 새 객체입니다. `ctx.baseEnv`는 바꾸지 않습니다.
     - 공통: Global Constraints 표의 `GIT_*` 변수를 지웁니다. 키 비교는 대소문자를 구분하지 않습니다(Windows 환경변수).
     - `localEnv`만: `GIT_CONFIG_GLOBAL=<emptyConfigPath>`, `GIT_CONFIG_NOSYSTEM=1`, 작성자·커미터 네 변수 고정
@@ -454,7 +468,7 @@ git commit -m "검수 실행기: 공개 금지 값 검사(scan.cjs)"
       expectedSha256: Record<string,string>, scanOpts, runId,
       onFolderChanged?: (oldName, newName) => Promise<boolean> }
     PublishResult = { state: 'published'|'not_published'|'unknown'|'push_denied',
-      reason: 'ok'|'blocked'|'cancelled'|'integrity'|'author'|'retries_exhausted'|'push_error'|'denied'|'aborted',
+      reason: 'ok'|'already'|'blocked'|'cancelled'|'integrity'|'author'|'retries_exhausted'|'push_error'|'denied'|'aborted',
       attemptedPush: boolean, folder: string|null, findings?: Finding[] }
     ```
     - 설계 5.3-7 전체를 맡습니다. 순서:
@@ -469,22 +483,38 @@ git commit -m "검수 실행기: 공개 금지 값 검사(scan.cjs)"
          - `show --name-status`가 다르거나 blob(`binary: true`)의 SHA-256이 `expectedSha256`과 다르면 `integrity`
          - blob을 다시 검사해 걸리면 `blocked`
          - 작성자 줄 `<이름> <이메일>`도 `scanFiles`에 넣습니다.
-      8. push(remote 모드): `git push --no-verify <url> HEAD:refs/heads/review-results`
+      8. **같은 실행 ID 확인:** 매번(처음과 모든 재시도) 준비한 결과 브랜치 안에서 `run.json`의 `runId`가 같은 폴더를 찾습니다(`checkPublished`와 같은 판정 함수 `findRun(treeDir, runId, expectedSha256)`).
+         - 같은 내용이 있으면 새 커밋을 만들지 않고 `{ state: 'published', reason: 'already', attemptedPush: false, folder: <그 폴더> }`입니다.
+         - 다른 내용이 있으면 `{ state: 'not_published', reason: 'integrity' }`입니다.
+         - 이 확인은 2보다 먼저 합니다.
+      9. push(remote 모드, `finishOnAbort: true`): `git push --no-verify <url> HEAD:refs/heads/review-results`
     - 4, 5, 7에서 멈추면 `attemptedPush: false`입니다.
     - non-fast-forward이면 게시 사본을 지우고 1부터 다시 합니다. 처음 시도 뒤 최대 3번 더 합니다.
       - 폴더 이름만 숫자 접미사로 바뀌었으면 `onFolderChanged`를 부르지 않습니다.
       - 그 밖의 변경이면 `onFolderChanged`를 부르고, `false`를 받으면 `{ state: 'not_published', reason: 'cancelled' }`입니다.
       - 다 쓰면 `retries_exhausted`입니다.
     - stderr에 `Authentication failed`, `Permission denied`, `403`, `denied`가 있으면 `push_denied`/`denied`입니다.
-    - 그 밖의 push 오류는 `checkPublished` 결과를 `state`로 돌려주고, reason은 `push_error`입니다.
+    - 그 밖의 push 오류는 `checkPublished`로 원격을 확인합니다. 결과는 아래처럼 바꿉니다.
+
+      | `checkPublished` | `state` | `reason` |
+      |---|---|---|
+      | `published` | `published` | `push_error` (응답만 끊겼고 실제로는 게시됨) |
+      | `not_published` | `not_published` | `push_error` |
+      | `unknown` | `unknown` | `push_error` |
+      | `content_mismatch` | `not_published` | `integrity` |
     - `ctx.signal`이 중단되면 새 단계나 재시도를 시작하지 않습니다.
       - push 전이면 `not_published`/`aborted`입니다.
-      - push 중이면 push 프로세스가 끝난 것을 확인한 뒤 `checkPublished`로 상태를 정하고 reason은 `aborted`입니다. 이때 `checkPublished`는 새 `AbortController`로 만든 ctx를 씁니다.
+      - push가 이미 시작됐으면 push가 끝나기를 기다립니다(`finishOnAbort`).
+        - push가 스스로 끝났으면 그 결과(성공이면 `published`)에 reason `aborted`를 붙입니다.
+        - 기다리다 강제로 끝냈으면 `checkPublished`를 2초 간격으로 최대 3번 부릅니다. 원격 서버가 늦게 반영할 수 있기 때문입니다. `published`가 나오면 `published`이고, 끝까지 `not_published`여도 강제 종료 뒤이므로 `unknown`으로 둡니다. 위 표의 `content_mismatch` 규칙은 같습니다.
+        - 이때 `checkPublished`는 새 `AbortController`로 만든 ctx를 씁니다.
+      - 게시 결과를 기록하는 것은 호출한 쪽(runner) 한 곳뿐입니다. `publish`는 결과를 돌려주기만 합니다.
   - `checkPublished(ctx, url, runId, expectedSha256, workDir) -> Promise<'published'|'not_published'|'unknown'|'content_mismatch'>`
     1. remote 모드로 결과 브랜치를 얕게 fetch합니다(`fetch --depth 1 <url> refs/heads/review-results`).
     2. 브랜치가 없으면 `not_published`, 닿지 못하면 `unknown`입니다.
-    3. `ls-tree -r --name-only FETCH_HEAD -- reviews`에서 `*/run.json`만 고릅니다. 각 파일을 `cat-file`로 읽어 JSON의 `runId`가 **정확히 같은** 것을 찾습니다. 본문 검색(`git grep`)은 쓰지 않습니다.
-    4. 없으면 `not_published`입니다. 있으면 그 폴더의 파일 목록과 각 SHA-256이 `expectedSha256`과 같을 때 `published`, 다르면 `content_mismatch`입니다.
+    3. `ls-tree -r --name-only FETCH_HEAD -- reviews`에서 `*/run.json`만 고릅니다. 각 파일을 `cat-file`로 읽어 JSON의 `runId`가 **정확히 같은** 것을 찾습니다. 본문 검색(`git grep`)은 쓰지 않습니다. `rerunOf`나 본문에 적힌 ID는 보지 않습니다.
+    4. 없으면 `not_published`입니다. 하나 있으면 그 폴더의 파일 목록과 각 SHA-256이 `expectedSha256`과 같을 때 `published`, 다르면 `content_mismatch`입니다.
+    5. 같은 `runId`가 여러 폴더에 있으면, 모두 같은 내용일 때만 `published`이고 하나라도 다르면 `content_mismatch`입니다.
   - `checkPushable(ctx, url, workDir) -> Promise<{ ok: boolean, reason: 'ok'|'denied'|'unreachable'|'other' }>`: `-Check`용입니다. 원격을 바꾸지 않습니다.
     - 결과 브랜치가 있으면 얕게 clone합니다. 없으면 orphan을 만듭니다.
     - 그 위에 빈 시험 커밋 하나(local 모드, 고정 작성자)를 만들고 `push --dry-run --no-verify <url> HEAD:refs/heads/review-results`를 실행합니다.
@@ -507,8 +537,9 @@ test('copy checks out the remote commit even when the local branch lags (design 
   expect(sh('git', ['remote'], dest).trim()).toBe('');
   expect(sh('git', ['config', 'core.autocrlf'], dest).trim()).toBe('false');
 });
-test('request bytes with CRLF and non-UTF-8 bytes round-trip exactly', async () => {
-  // origin commit adds docs/review-request-crlf.md with bytes [..."a\r\n", 0xff, 0xfe] and .gitattributes "* -text"
+test('request bytes with CRLF and non-UTF-8 bytes round-trip exactly even with global autocrlf=true', async () => {
+  // fakeHome global config has core.autocrlf=true; no .gitattributes in the repo
+  // origin commit adds docs/review-request-crlf.md with bytes [..."a\r\nb\n", 0xff, 0xfe] (committed via hash-object -w + update-index --cacheinfo so the blob keeps CRLF)
   expect(Buffer.compare(readFileSync(join(dest, 'docs/review-request-crlf.md')), original)).toBe(0);
 });
 test('original repo branches, stash, config and worktree are unchanged', async () => {
@@ -564,8 +595,13 @@ test('publish gives up after 1+3 non-fast-forward attempts', async () => {
   // observer: before every 'push', a second clone pushes another commit
   expect(res).toMatchObject({ state: 'not_published', reason: 'retries_exhausted' }); expect(pushCalls).toBe(4);
 });
-test('publish stops before push when a file changes after hashing', async () => {
-  // observer: after 'add', overwrite the working file in the publish clone (so the committed blob differs from expectedSha256)
+test('a working-file change after add does not reach the commit', async () => {
+  // observer: on 'commit' (before it runs), overwrite codex.md in the publish clone WITHOUT re-adding
+  expect(res).toMatchObject({ state: 'published' });
+  expect(remoteBlob(r, 'codex.md')).toEqual(originalCodexBytes);
+});
+test('publish stops before push when the staged blob differs from the hash', async () => {
+  // observer: on 'commit' (before it runs), overwrite codex.md in the publish clone and run `git add codex.md` there
   expect(res).toMatchObject({ state: 'not_published', reason: 'integrity', attemptedPush: false });
   expect(pushCalls).toBe(0); expect(remoteHead(r)).toBe(null);
 });
@@ -579,25 +615,45 @@ test('push uses explicit url and refspec with --no-verify and the hooks flag', a
   expect(push.args).toEqual(expect.arrayContaining(['-c', `core.hooksPath=${ctx.emptyHooksDir}`, 'push', '--no-verify', r.results, 'HEAD:refs/heads/review-results']));
 });
 test('push_denied when the server rejects with a permission message', async () => {
-  // r.results has a pre-receive hook that prints "remote: Permission denied" and exits 1 (works on Linux and Windows Git)
+  // installHook(r.results, 'pre-receive', 'touch "$MARK"; echo "Permission denied" >&2; exit 1')
+  const head = remoteHead(r);
   expect(await git.publish(ctx, input(r))).toMatchObject({ state: 'push_denied', reason: 'denied', attemptedPush: true });
+  expect(existsSync(MARK)).toBe(true); expect(remoteHead(r)).toBe(head);
 });
 test('checkPublished matches runId exactly and checks content', async () => {
-  // publish RUN_ID; then publish OTHER_ID whose run.json has rerunOf: RUN_ID and whose codex.md mentions RUN_ID
+  // publish RUN_ID; then publish OTHER_ID whose run.json has rerunOf: GHOST_ID and whose codex.md mentions GHOST_ID
+  // GHOST_ID is never a runId anywhere
   expect(await git.checkPublished(ctx, r.results, RUN_ID, HASHES, tempDir())).toBe('published');
+  expect(await git.checkPublished(ctx, r.results, GHOST_ID, {}, tempDir())).toBe('not_published');
   expect(await git.checkPublished(ctx, r.results, THIRD_ID, {}, tempDir())).toBe('not_published');
   expect(await git.checkPublished(ctx, r.results, RUN_ID, { ...HASHES, 'codex.md': 'bad' }, tempDir())).toBe('content_mismatch');
   expect(await git.checkPublished(ctx, join(r.root, 'missing.git'), RUN_ID, HASHES, tempDir())).toBe('unknown');
 });
 test('checkPublished is not_published when the results branch does not exist', async () => { /* fresh bare */ });
+test('checkPublished: same runId in two folders with different content is content_mismatch', async () => {
+  // second clone copies RUN_ID's folder to another name and edits codex.md there
+  expect(await git.checkPublished(ctx, r.results, RUN_ID, HASHES, tempDir())).toBe('content_mismatch');
+});
+test('publish does not add the same run twice when another process published it during a retry', async () => {
+  // observer: before the first 'push', a second process publishes the same RUN_ID with the same files
+  expect(res).toMatchObject({ state: 'published', reason: 'already', attemptedPush: true });
+  expect(runFoldersFor(r, RUN_ID)).toHaveLength(1);
+});
+test('push error with the commit actually on the remote is published/push_error', async () => {
+  // post-receive hook accepts then the observer makes runGit report failure (inject code 128 for 'push') — via setGitResultOverride test hook
+  expect(res).toMatchObject({ state: 'published', reason: 'push_error' });
+});
 test('abort before push returns aborted and pushes nothing', async () => {
   // observer aborts the controller right after 'commit'
   expect(res).toMatchObject({ state: 'not_published', reason: 'aborted', attemptedPush: false }); expect(remoteHead(r)).toBe(null);
 });
-test('abort during push waits for push and reports the real remote state', async () => {
-  // pre-receive hook sleeps 2s then accepts; observer aborts 200ms after 'push' starts
-  expect(res.reason).toBe('aborted'); expect(['published', 'not_published']).toContain(res.state);
-  expect(res.state === 'published').toBe(remoteHead(r) !== null);
+test('abort during push lets the push finish and reports published', async () => {
+  // pre-receive hook: touch "$STARTED"; sleep 2; exit 0. Test aborts after waitFor(STARTED)
+  expect(res).toMatchObject({ state: 'published', reason: 'aborted' }); expect(remoteHead(r)).not.toBe(null);
+});
+test('abort during a push that outlives the grace period ends as unknown or published', async () => {
+  // abortGraceMs 500 via ctx override; hook sleeps 5s then accepts; waitFor(STARTED) then abort
+  expect(res.reason).toBe('aborted'); expect(['published', 'unknown']).toContain(res.state);
 });
 test('checkPushable passes with and without an existing results branch and changes nothing', async () => {
   expect(await git.checkPushable(ctx, r.results, tempDir())).toEqual({ ok: true, reason: 'ok' });
@@ -617,6 +673,9 @@ test('localEnv and remoteEnv strip GIT_* case-insensitively and never mutate bas
   - 주석으로만 적은 준비 코드는 실행자가 씁니다. 단언은 적힌 그대로 둡니다.
   - `input(r)`, `BASE`, `HASHES`, `RUN_ID`, `OTHER_ID`, `THIRD_ID`, `remoteHead(r)`(결과 브랜치 해시 또는 `null`), `calls`/`pushCalls`/`lsRemoteCalls`(observer 기록)는 테스트 파일 안의 작은 도우미입니다.
   - 권한 거부는 파일 권한이 아니라 서버 쪽 훅으로 만듭니다. 관리자 권한이나 운영체제와 관계없이 같게 동작합니다.
+  - `installHook(bareDir, name, body)`(helpers): `<bare>/hooks/<name>`에 `#!/bin/sh\n` + body + `\n`을 **BOM 없이 LF로** 쓰고 `chmod 0o755`를 합니다. 훅은 실행됐다는 표시 파일(`MARK`, `STARTED`)을 남기고, 시험은 고정 시간 대신 그 파일을 기다립니다.
+  - `setGitResultOverride(fn | null)`: 시험 전용입니다. 지정한 명령의 결과 코드를 바꿉니다. 실행기 코드에서는 부르지 않습니다.
+  - 프로세스와 git을 쓰는 시험은 파일 맨 위에서 `vi.setConfig({ testTimeout: 60_000 })`로 제한 시간을 늘립니다.
 
 - [ ] **Step 2: 실패 확인**
   - Run: `npm -w server exec vitest run test/review/git.test.ts`
@@ -648,8 +707,8 @@ git commit -m "검수 실행기: 검수용 사본과 게시(git.cjs)"
     - `<dir>/codex.cmd`: 내용은 npm이 만드는 형태로, `"%dp0%\node_modules\@openai\codex\bin\codex.js"`를 가리킵니다.
     - `<dir>/node_modules/@openai/codex/package.json`: `{ "name": "@openai/codex", "bin": { "codex": "bin/codex.js" } }`
     - `bin/codex.js`
-    - `node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/codex.exe`: 빈 파일. 플랫폼 패키지 흉내입니다.
-    - Gemini는 `@google/gemini-cli`와 `bundle/gemini.js`이고, 플랫폼 패키지가 없습니다.
+    - Gemini는 `@google/gemini-cli`와 `bundle/gemini.js`입니다.
+    - 플랫폼 패키지(네이티브 실행 파일)는 흉내 내지 않습니다. 있는지는 정적 탐색으로 보지 않고 `--version` 실행으로 판단합니다(아래 `probeCli`).
   - `installRunnableCli(dir, kind) -> void`: 실제 실행 시험용입니다. 진입 JS가 `fake-agent.cjs`를 부릅니다. win32에서는 위 `.cmd` 형태를 만들고, 그 밖에서는 실행 권한이 있는 셸 래퍼를 만듭니다. 시험은 `resolveCli`가 아니라 진입 JS를 `node`로 직접 실행하므로 운영체제마다 같은 코드 경로를 탑니다.
 - Test: `server/test/review/agents.test.ts`
 
@@ -664,7 +723,12 @@ git commit -m "검수 실행기: 검수용 사본과 게시(git.cjs)"
       2. `.cmd` 안의 `%dp0%\…\*.js`
       3. `npm root -g`. npm도 이 함수와 같은 규칙으로 찾아 실행합니다. `npm.cmd`이면 npm의 진입 JS(`npm-cli.js`)를 `node`로 실행합니다.
     - 패키지 이름: codex → `@openai/codex`, gemini → `@google/gemini-cli`
-    - codex이고 win32이면, 진입 JS가 있는 패키지 폴더 아래(깊이 4까지)에 `codex*.exe`가 있는지 봅니다. 없으면 `cli_missing`/`no_platform_package`입니다. 화면 안내는 "Codex 다시 설치"입니다.
+    - 네이티브 실행 파일은 여기서 찾지 않습니다. npm이 플랫폼 패키지를 어디에 설치했는지(중첩, 상위로 끌어올림, x64·ARM64)는 Codex의 진입 JS가 직접 해석하므로, 그 결과를 `probeCli`로 봅니다.
+  - `probeCli(kind, cli, runCli, env) -> Promise<{ ok: true, version: string } | { ok: false, state: 'cli_missing'|'cli_unsupported', reason: 'no_platform_package'|'version_failed' }>`: 진입 JS로 `--version`을 실행합니다(10초).
+    - 종료 코드 0이면 첫 줄을 버전으로 돌려줍니다.
+    - 0이 아니고, codex이며, 출력에 `/optional dependenc|platform|Cannot find module|not (found|installed)/i`가 있으면 `cli_missing`/`no_platform_package`입니다. 화면 안내는 "Codex 다시 설치"입니다.
+    - 그 밖은 `cli_unsupported`/`version_failed`입니다.
+    - 실제 오류 문구는 현장 확인(7절 1번)에서 기록해 정규식을 맞춥니다.
   - `HELP_COMMANDS = { codex: { global: ['--help'], exec: ['exec', '--help'] }, gemini: { global: ['--help'] } }`
   - `helpSupports(kind, texts: { global: string, exec?: string }, ignoreUserConfig: boolean) -> { ok: boolean, missing: string[] }`
     - codex
@@ -705,11 +769,13 @@ git commit -m "검수 실행기: 검수용 사본과 게시(git.cjs)"
     - 명령이 실패해도 throw하지 않고 `false`를 돌려줍니다.
   - `runAgent(kind, p: { cli, args, cwd, env, prompt: string, timeoutMs, outFile?, signal: AbortSignal }) -> { promise: Promise<RawRun>, kill: () => Promise<boolean> }`
     ```
-    RawRun = { code: number|null, timedOut: boolean, aborted: boolean, stdout: string, stderr: string, seconds: number }
+    RawRun = { code: number|null, timedOut: boolean, aborted: boolean, killConfirmed: boolean|null, stdout: string, stderr: string, seconds: number }
     ```
     - `spawn(cli.command, [...cli.prefixArgs, ...args], { cwd, env, shell: false, windowsHide: true, detached: platform !== 'win32' })`로 실행합니다.
     - `stdin.end(prompt, 'utf8')`로 입력을 닫습니다.
     - 시간 초과, `signal`, `kill()`은 모두 `killTree(pid)`를 쓰고, 종료와 스트림 닫힘을 최대 10초 기다립니다. `kill()`은 둘 다 확인되면 `true`입니다.
+    - `killConfirmed`: 스스로 끝났으면 `null`, 시간 초과나 중단으로 끝냈으면 그 종료 확인 결과(`true`/`false`)입니다. 정리 단계는 이 값을 봅니다(Task 9).
+    - 이미 끝난 핸들에 `kill()`을 부르면 아무것도 하지 않고, 그 핸들의 `killConfirmed`가 `false`이면 `false`, 아니면 `true`를 돌려줍니다.
     - codex는 시작 전에 `outFile`이 없어야 합니다. 있으면 `fs.rmSync(outFile)`(재귀 없이)로 지웁니다. 지우지 못하면 `Error('stale_output')`을 던집니다.
   - `judgeRun(kind, raw: RawRun, outFileText: string|null, allowed: string[]) -> { state: AiState, reason: string|null, answer?: string, model?: string|null }`
     - `timedOut`이면 `timeout`입니다.
@@ -722,10 +788,10 @@ git commit -m "검수 실행기: 검수용 사본과 게시(git.cjs)"
       - `response`가 문자열이 아니거나 공백뿐이면 `empty`입니다.
       - 모델 이름은 `stats.models`의 키가 하나이면 씁니다.
     - 마지막으로 `lib.judgeAnswer`를 부릅니다. 실패하면 `invalid_output`이고, reason은 judgeAnswer의 reason입니다.
-  - `cliVersion(cli, env) -> Promise<string|null>`: `--version`의 첫 줄을 돌려줍니다. 10초 제한입니다.
 
 - [ ] **Step 1: 실패하는 테스트 작성** (`agents.test.ts`)
-  - `fake-agent.cjs`는 `FAKE_MODE`에 따라 동작합니다. 모든 모드가 시작하자마자 `FAKE_LOG`(있으면)에 `<kind> start` 한 줄을 붙입니다. 실행 횟수 세기에 씁니다.
+  - `fake-agent.cjs`는 `FAKE_MODE`에 따라 동작합니다.
+    - `FAKE_LOG`(있으면)에 호출 종류를 한 줄씩 붙입니다: `<kind> help`, `<kind> exec-help`, `<kind> version`, `<kind> login-status`, `<kind> review`. 인자를 먼저 보고 종류를 정한 뒤 기록합니다. 본 검수(`review`)는 도움말·버전·로그인 확인이 아닌 호출입니다.
     - `ok`: 허용 판정 답을 냅니다. codex는 `--output-last-message` 파일에, gemini는 stdout JSON에 씁니다.
     - `leak`: `ok`와 같지만 답에 `10.20.30.40`을 넣습니다.
     - `empty`
@@ -734,13 +800,14 @@ git commit -m "검수 실행기: 검수용 사본과 게시(git.cjs)"
     - `fail`: 종료 코드 1
     - `hang`: 끝나지 않습니다. 시작하면 `FAKE_READY` 파일을 만듭니다.
     - `child-hang`: 자식 node를 띄우고 둘 다 멈춥니다. 자식이 시작된 뒤에 자식 PID를 `FAKE_PIDFILE`에 쓰고 `FAKE_READY`를 만듭니다.
-    - `parent-exit`: 자식 node를 띄운 뒤 부모는 바로 종료 코드 0으로 끝납니다. 자식은 멈춰 있습니다. 자식 PID를 `FAKE_PIDFILE`에 씁니다.
+    - `parent-exit`: 자식 node를 `{ detached: true, stdio: 'ignore' }`로 띄우고 `unref()`합니다. 자식 PID를 `FAKE_PIDFILE`에 **동기로** 쓴 뒤, 부모는 ok처럼 답하고 종료 코드 0으로 끝납니다. 자식은 멈춰 있습니다. 자식이 부모의 출력 파이프를 물려받지 않으므로 부모 종료 뒤 `close`가 옵니다.
     - `wait-stdin`: stdin이 끝날 때까지 기다린 뒤 ok처럼 답합니다.
     - `echo-stdin-hash`: 받은 stdin 바이트의 SHA-256을 답에 넣습니다.
-    - `barrier`: `FAKE_BARRIER` 폴더에 `<kind>` 파일을 만들고, 두 파일(`codex`, `gemini`)이 모두 생길 때까지 최대 5초 기다립니다. 다 생기면 ok, 아니면 종료 코드 3입니다.
+    - `barrier`: `FAKE_BARRIER`(시험마다 새로 만든 절대 경로 폴더, 두 AI가 같은 값)에 `<kind>` 파일을 만들고, 두 파일(`codex`, `gemini`)이 모두 생길 때까지 최대 10초 기다립니다. 다 생기면 ok, 아니면 종료 코드 3입니다.
     - 인자에 `--help`가 있으면 `FAKE_HELP`(없으면 실제 CLI처럼 필요한 옵션이 모두 든 기본 도움말)를 출력하고 끝납니다. codex는 `exec --help`와 `--help`에 서로 다른 기본 도움말을 냅니다.
     - 인자에 `--version`이 있으면 `fake-<kind> 0.0.0`을 출력합니다.
     - 인자가 `login status`이면 `FAKE_LOGIN`(기본 `Logged in using ChatGPT`)을 출력하고 `FAKE_LOGIN_CODE`(기본 0)로 끝납니다.
+    - `FAKE_NO_PLATFORM=1`이면 `--version`에서 `Missing optional dependency @openai/codex-win32-x64`를 stderr에 쓰고 종료 코드 1로 끝납니다.
 
 ```ts
 test('resolveCli finds npm wrapper entry relative to the .cmd folder, with spaces and Hangul', () => {
@@ -749,9 +816,10 @@ test('resolveCli finds npm wrapper entry relative to the .cmd folder, with space
   expect(r).toMatchObject({ ok: true, command: process.execPath });
   expect(r.prefixArgs[0]).toBe(join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'));
 });
-test('resolveCli reports a missing Codex platform package', () => {
-  const bin = join(tempDir(), 'b'); writeCmdFixture(bin, 'codex'); rmSync(join(bin, 'node_modules/@openai/codex/node_modules'), { recursive: true });
-  expect(agents.resolveCli('codex', { PATH: bin }, 'win32')).toMatchObject({ ok: false, state: 'cli_missing', reason: 'no_platform_package' });
+test('probeCli reports a missing Codex platform package from --version', async () => {
+  const cli = runnable('codex');
+  expect(await agents.probeCli('codex', cli, realRunCli, { ...process.env, FAKE_NO_PLATFORM: '1' })).toMatchObject({ ok: false, state: 'cli_missing', reason: 'no_platform_package' });
+  expect(await agents.probeCli('codex', cli, realRunCli, process.env)).toEqual({ ok: true, version: 'fake-codex 0.0.0' });
 });
 test('resolveCli reports cli_missing when not on PATH', () => {
   expect(agents.resolveCli('gemini', { PATH: tempDir() }, 'win32')).toMatchObject({ ok: false, state: 'cli_missing', reason: 'not_on_path' });
@@ -805,6 +873,10 @@ test('stdin receives exact UTF-8 bytes of the Korean prompt', async () => {
   expect(JSON.parse(raw.stdout).response).toContain(lib.sha256(Buffer.from(prompt, 'utf8')));
 });
 test('wait-stdin finishes because stdin is closed', async () => { expect((await runFake('codex', 'wait-stdin', 'p')).code).toBe(0); });
+test('timed-out run reports killConfirmed', async () => {
+  const raw = await runFake('codex', 'hang', 'p', { timeoutMs: 1500 }); expect(raw.killConfirmed).toBe(true);
+  const ok = await runFake('codex', 'ok', 'p'); expect(ok.killConfirmed).toBeNull();
+});
 test('timeout kills the whole tree once the child is ready', async () => {
   const h = startFake('codex', 'child-hang', { timeoutMs: 60_000 }); await waitFor(READY);
   const killed = await h.kill();
@@ -813,10 +885,14 @@ test('timeout kills the whole tree once the child is ready', async () => {
 test('timeout fires and marks timedOut', async () => {
   const raw = await runFake('codex', 'hang', 'p', { timeoutMs: 1500 }); expect(raw.timedOut).toBe(true);
 });
-test('wrapper exiting first leaves a child that killTree on the wrapper pid cannot reach', async () => {
-  // 'parent-exit': promise resolves with code 0; then the orphan child pid from FAKE_PIDFILE is still alive
-  // this pins the known limit (design 5.3-8, Job Object 미도입): the test records it and kills the orphan itself
-  expect(isAlive(readPid())).toBe(true); process.kill(readPid());
+test('probe: wrapper exiting first does not hang the runner', async () => {
+  let orphan = 0;
+  try {
+    const raw = await runFake('codex', 'parent-exit', 'p', { timeoutMs: 30_000 });
+    expect(raw.code).toBe(0); expect(raw.timedOut).toBe(false);
+    orphan = readPid();
+    console.info(`[probe] orphan after wrapper exit: ${isAlive(orphan) ? 'alive' : 'gone'} (${process.platform})`);
+  } finally { if (orphan && isAlive(orphan)) await agents.killTree(orphan); }
 });
 test('abort signal kills the tree and marks aborted', async () => { /* 'hang' + controller.abort() after READY → aborted true, not alive */ });
 test('codex output file must be fresh', async () => {
@@ -841,7 +917,9 @@ test('killTree returns false instead of throwing for a dead pid', async () => { 
 
   - `runFake`, `startFake`, `judgeFake`, `fakeParams`, `waitFor`, `READY`, `readPid`, `isAlive`, `allReviewSources`, `A`는 테스트 파일 안의 작은 도우미입니다. `allReviewSources`는 `scripts/review/` 안 모든 파일의 글을 이어 붙입니다.
   - 실행 시험은 `installRunnableCli`로 만든 진입 JS를 `{ command: process.execPath, prefixArgs: [js] }`로 넘깁니다.
-  - `parent-exit` 시험은 설계가 받아들인 한계(래퍼가 먼저 끝나면 트리 종료가 자식까지 닿지 않음)를 고정합니다. CI에서 이 시험의 결과가 바뀌면(자식도 끝나 있으면) 시험을 고치지 말고 기록해 알립니다. 그때는 Job Object 도입을 다시 판단합니다.
+  - `parent-exit` 시험은 자식이 남는 것을 "정상"으로 단언하지 않습니다. 실행기가 멈추지 않는지만 단언하고, 자식이 남았는지는 `[probe]` 줄로 CI 기록에 남깁니다. 시험은 `finally`에서 남은 자식을 반드시 끝냅니다.
+  - Ruling: 실제 Codex·Gemini가 이렇게 자식을 남기는지는 현장 확인 6번(Ctrl+C 뒤 작업 관리자)에서 봅니다. 남으면 설계 5.3-8에 따라 Job Object를 도입하는 작업을 따로 만듭니다. 그 전까지 이 한계는 README의 "한계"에 적습니다.
+  - 모든 실행 시험은 `afterEach`에서 그 시험이 띄운 PID를 `killTree`로 정리합니다.
 
 - [ ] **Step 2: 실패 확인**
   - Run: `npm -w server exec vitest run test/review/agents.test.ts`
@@ -866,32 +944,58 @@ git commit -m "검수 실행기: CLI 찾기, 인증 판정, 실행과 판정(age
 
 Task 5부터 9까지가 `runner.cjs` 하나를 나눠 만듭니다. 각 작업은 자기 테스트 파일을 따로 갖습니다. 아래는 다섯 작업이 함께 쓰는 정의입니다.
 
-**`Deps` (Task 5에서 만들고, 뒤 작업이 필드를 더합니다)**
+**`Deps` (최종 형태. 각 필드를 처음 쓰는 작업을 괄호에 적었습니다. Task 5가 모든 필드를 기본값과 함께 선언합니다)**
 ```
 Deps = { env, platform, homedir, tempRoot (기본 %TEMP%\biny-review), dataRoot (기본 %LOCALAPPDATA%\BinyAI),
   repo (기본: runner.cjs 기준 저장소 루트), now: () => Date, uuid: () => string,
-  resolveCli: (kind, env) => ResolveResult,
-  runAgent: typeof agents.runAgent,                  // 시험이 kill() 실패 등을 끼워 넣습니다
-  runCli: (cli, args, env, timeoutMs) => Promise<{ code, stdout, stderr }>,   // --help, --version, login status
-  confirm: (p: { previewPath, runId, folder, targetUrl }) => Promise<'yes'|'no'|'eof'>,
-  out: (line: string) => void, onSignal: (handler: () => void) => void,
-  isPidAlive: (pid: number) => boolean, publishUrl?: string }
+  resolveCli: (kind, env) => ResolveResult,                                   (5)
+  runAgent: typeof agents.runAgent,                                            (5)  시험이 kill() 실패 등을 끼워 넣습니다
+  runCli: (cli, args, env, timeoutMs) => Promise<{ code, stdout, stderr }>,    (5)  --help, --version, login status
+  confirm: (p: { previewPath, runId, folder, displayTarget }) => Promise<'yes'|'no'|'eof'>,   (6)
+  removeDir: (p: string) => void,                                              (6)  기본 fs.rmSync(p, { recursive: true, force: true })
+  out: (line: string) => void, onSignal: (handler: () => void) => void,        (5)
+  isPidAlive: (pid: number) => boolean,                                        (9)
+  publishUrl?: string }                                                        (6)
+TestOverrides = { stopAfter?: 'judge' (5), selfTestCases?: SelfTestCase[] (8) }
 ```
+- `main(argv, deps?: Partial<Deps & TestOverrides>)`입니다. `TestOverrides`는 인자나 설정 파일로 고를 수 없습니다. `review.ps1`에서 오는 실행은 `deps` 없이 `main(argv)`만 부릅니다.
 - `publishUrl`을 주면 `git.remoteUrl` 대신 그것을 게시 대상으로 씁니다. `-SelfTest`와 시험만 씁니다.
+- 게시 대상은 화면, 미리보기, 실행 기록 어디에도 원래 주소를 쓰지 않고 `lib.displayRemote`의 결과(`displayTarget`)만 씁니다.
+- `runCli`에 넘기는 환경은 본 실행과 같은 `agents.childEnv(deps.env)`입니다. 로그인 확인도 API 키가 지워진 환경에서 합니다.
+
+**흐름 사이에 주고받는 값**
+```
+AgentResult = { state: AiState, reason: string|null, answer: string|null, model: string|null,
+  seconds: number|null, cliVersion: string|null, raw: RawRun|null }
+RunState = { runId, rerunOf: string|null, startedAt: string, finishedAt: string|null, workBranch, config,
+  commit, requestPath, requestSha256, allowed: string[],
+  agents: { codex: AgentResult, gemini: AgentResult },
+  tempDir, ctx: GitContext, controller: AbortController, handles: RunHandle[] }
+RunHandle = { kind, kill: () => Promise<boolean>, done: Promise<RawRun> }
+PublishContext = { runId, files: { name, bytes }[], allSha256: Record<string,string>, folderBase, url, displayTarget, scanOpts, ctx, tempDir }
+```
+- `Prepared`는 `PublishContext`를 만들기 위한 중간 값입니다(Task 6).
+- `-Publish`는 실행 기록에서 `PublishContext`를 복원합니다. `run.json`을 새로 만들지 않고, 보관된 바이트를 그대로 씁니다(Task 7).
 - 기본 `confirm`
   - 미리보기 파일을 메모장으로 엽니다(`spawn('notepad.exe', [p], { detached: true, stdio: 'ignore' }).unref()`, win32만).
-  - 실행 ID, 폴더 이름, 게시 대상 주소(`targetUrl`)를 콘솔에 찍은 뒤 `readline`으로 한 줄을 읽습니다.
+  - 실행 ID, 폴더 이름, 게시 대상(`displayTarget`)을 콘솔에 찍은 뒤 `readline`으로 한 줄을 읽습니다.
   - `process.stdin.isTTY`가 아니면 바로 `'eof'`입니다. 정확히 `y`일 때만 `'yes'`입니다.
 - 기본 `onSignal`은 `process.on('SIGINT')`입니다.
 - `main(argv: string[], deps?: Partial<Deps>) -> Promise<number>`: 종료 코드를 돌려줍니다. 파일 끝에서 `if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c))`로 실행합니다.
 
 **공통 시험 도우미 (`server/test/review/runner-helpers.ts`, Task 5에서 만듭니다)**
-- `makeDeps(o?) -> Deps & { lines: string[], fakeLog: string, r: Repos, spawned(kind): number }`
+- `makeDeps(o?) -> TestDeps`
+  ```
+  TestDeps = Deps & TestOverrides & { lines: string[], fakeLog: string, r: Repos,
+    spawned(kind, phase = 'review'): number, fireSignal(): void }
+  ```
   - 임시 `tempRoot`와 `dataRoot`(유효한 설정 포함)를 만듭니다.
   - `makeRepos()` 저장소를 쓰고, `repo`는 `r.work`, 게시 대상은 `r.results`입니다(`publishUrl`).
   - `resolveCli`는 `installRunnableCli`의 가짜를 가리킵니다. `FAKE_MODE`는 `o.fake?.codex`·`o.fake?.gemini`(기본 `ok`)입니다.
   - 가짜 gemini `settings.json`이 든 `homedir`, 기록형 `out`, 고정 `now`·`uuid`, `confirm` 기본 `yes`
-  - `FAKE_LOG`로 CLI 시작 횟수를 셉니다(`spawned('codex')`).
+  - `FAKE_LOG`의 줄을 셉니다. `spawned('codex')`는 본 검수(`review`)만, `spawned('codex', 'login-status')`처럼 단계를 주면 그 단계만 셉니다.
+  - `FAKE_BARRIER`는 시험마다 새 임시 폴더의 절대 경로입니다.
+  - `fireSignal()`은 `onSignal`로 받은 처리기를 부릅니다.
 - `remoteHead(d)`, `lsResults(d)`, `runJson(d, id?)`, `runRecord(d, id?)`, `pending(d, id?)`: 결과 bare 저장소와 `dataRoot`를 읽습니다.
 - `assertNothingPublished(d, headBefore)`: 결과 브랜치 해시가 그대로이고, git observer 기록에 `push`가 없음을 단언합니다.
 - 실제 네트워크는 쓰지 않습니다.
@@ -902,15 +1006,19 @@ Deps = { env, platform, homedir, tempRoot (기본 %TEMP%\biny-review), dataRoot 
 
   | PublishResult | 게시 상태 | 종료 코드 | 보관 |
   |---|---|---|---|
-  | `published`/`ok` | `published` | 0 또는 1 | 없음 |
+  | `published`/`ok`·`already`·`push_error` | `published` | 0 또는 1 | 없음 |
   | `not_published`/`blocked` | `blocked` | 2 | `pending` |
   | `not_published`/`cancelled` | `cancelled` | 4 | `pending` |
-  | `not_published`/`integrity`·`author` | `not_published` | 5 | 없음. 실행 기록에만 남김 |
-  | `not_published`/`retries_exhausted`·`push_error`, `unknown` | 그대로 | 3 | `pending` |
+  | `not_published`/`integrity`·`author` | `not_published` | 5 | 일반 실행은 없음. `-Publish`는 기존 보관 폴더를 그대로 둠 |
+  | `not_published`/`retries_exhausted`·`push_error` | `not_published` | 3 | `pending` |
+  | `unknown`/`push_error` | `unknown` | 3 | `pending`. 자동 재게시하지 않고 "결과 브랜치를 확인한 뒤 `-Publish`"를 안내 |
   | `push_denied` | `push_denied` | 3 | `pending` |
-  | `reason: 'aborted'` | 그대로 | 130 | `not_published`일 때 `pending` |
+  | `published`/`aborted` | `published` | 130 | 없음 |
+  | `not_published`/`aborted` | `not_published` | 130 | `pending` |
+  | `unknown`/`aborted` | `unknown` | 130 | `pending`. 위와 같은 안내 |
 
   - Ruling: 무결성·작성자 검증 실패는 보관하지 않습니다. 준비된 파일을 믿을 수 없기 때문입니다. 코드 5로 끝내고, `-Publish`로 다시 올릴 수 없게 합니다.
+  - Ruling: 금지 값으로 막힌 결과(`blocked`, 코드 2)는 `pending`에 보관합니다. 설계 5.7은 "게시 안 함"만 정했고, 오탐이면 사용자가 `allowedValues`를 고친 뒤 `-Publish`로 다시 검사해 올릴 수 있게 하려는 것입니다. 보관본은 PC 안에만 있고 30일 뒤 지워집니다.
 
 ---
 
@@ -925,7 +1033,7 @@ Deps = { env, platform, homedir, tempRoot (기본 %TEMP%\biny-review), dataRoot 
 - Consumes: Task 1–4의 export
 - Produces: `main`, `Deps`, 그리고 내부 함수
   - `prepareRun(deps, args) -> Promise<RunState | { exit: number }>`: 1–9단계
-  - `RunState = { runId, config, commit, requestPath, requestSha256, allowed, agents: { codex: AgentResult, gemini: AgentResult }, tempDir, ctx: GitContext, controller: AbortController, handles: RunHandle[] }`
+  - `RunState`, `AgentResult`, `RunHandle`: "Task 5–9 공통"의 정의 그대로입니다.
 
 **이 작업의 순서 (설계 5.3 1–5단계, 게시 직전까지)**
 1. 인자 확인(`lib.parseArgs`). 오류면 5입니다.
@@ -935,8 +1043,9 @@ Deps = { env, platform, homedir, tempRoot (기본 %TEMP%\biny-review), dataRoot 
 5. 요청한 AI마다 아래를 합니다. 하나라도 실패한 AI는 그 상태로 기록하고 실행하지 않습니다.
    1. `resolveCli`
    2. `runCli`로 `HELP_COMMANDS`의 도움말을 받아 `helpSupports`를 봅니다. 실패하면 `cli_unsupported`입니다.
-   3. `cliVersion`
+   3. `agents.probeCli`(버전, Codex 플랫폼 패키지)
    4. codex는 `runCli(cli, ['login', 'status'])`를 실행합니다.
+   - 모든 `runCli` 호출의 환경은 `agents.childEnv(deps.env)`입니다.
 6. 사본 만들기(`git.makeReviewCopy`). AI마다 하나입니다.
 7. **사본을 만든 뒤** 인증을 확인합니다(`agents.checkAuth`). `env: childEnv(deps.env)`, `cwd`는 그 AI의 사본입니다. 실패한 AI는 `auth_unverified`이고, 이유 코드를 `reason`에 적습니다.
 8. 실행할 수 있는 AI를 동시에 시작합니다(`deps.runAgent`). 핸들은 `handles`에 넣습니다.
@@ -975,9 +1084,19 @@ test('auth_unverified agent never starts and shows the reason code', async () =>
   expect(await runner.main([REQ], d)).toBe(1);
   expect(d.spawned('gemini')).toBe(0); expect(d.lines.join('\n')).toMatch(/gemini.*auth_unverified.*unsupported_method/);
 });
+test('login status runs without API keys in its environment', async () => {
+  // deps.env has OPENAI_API_KEY; runCli spy records env for ['login','status']
+  expect(Object.keys(loginEnv).some((k) => k.toUpperCase() === 'OPENAI_API_KEY')).toBe(false);
+});
+test('missing Codex platform package → cli_missing, review never starts', async () => {
+  const d = makeDeps({ env: { FAKE_NO_PLATFORM: '1' }, stopAfter: 'judge' });
+  expect(await runner.main([REQ], d)).toBe(1); expect(d.spawned('codex')).toBe(0);
+  expect(d.lines.join('\n')).toContain('Codex 다시 설치');
+});
 test('codex login status failure blocks codex only', async () => {
   const d = makeDeps({ env: { FAKE_LOGIN: 'Not logged in', FAKE_LOGIN_CODE: '1' }, stopAfter: 'judge' });
   expect(await runner.main([REQ], d)).toBe(1); expect(d.spawned('codex')).toBe(0); expect(d.spawned('gemini')).toBe(1);
+  expect(d.spawned('codex', 'login-status')).toBe(1);
 });
 test('a .env with an API key inside the review copy blocks gemini', async () => {
   // origin commit adds .env with GOOGLE_API_KEY=abc at repo root → copy contains it → checkAuth(cwd=copy) conflict
@@ -1023,7 +1142,10 @@ git commit -m "검수 실행기: 일반 실행과 AI 판정(runner.cjs)"
     ```
     Prepared = { files: { name, bytes }[], allSha256, folderBase, findings }
     ```
-  - `confirmAndPublish(deps, state, prepared) -> Promise<{ publish: PublishResult, exit: number }>`
+  - `toPublishContext(state, prepared) -> PublishContext`
+  - `confirmPrepared(deps, pc: PublishContext, mode: 'run'|'republish') -> Promise<{ ok: true, pc: PublishContext } | { ok: false, exit: 2|4|5 }>`: 검사와 확인을 맡습니다. 게시는 하지 않습니다.
+  - `publishPrepared(deps, pc: PublishContext) -> Promise<{ publish: PublishResult, exit: number }>`: `git.publish`와 공통 표 처리를 맡습니다.
+  - 일반 실행은 `confirmPrepared(…, 'run')` 뒤 바로 `publishPrepared`를 부릅니다. `-Publish`는 그 사이에 원격 확인을 넣습니다(Task 7).
   - `keepPending(deps, runId, files)`: 허용 파일만 `dataRoot/review-pending/<id>/`에 씁니다.
 
 **순서 (설계 5.3-6, 5.3-7)**
@@ -1033,10 +1155,13 @@ git commit -m "검수 실행기: 일반 실행과 AI 판정(runner.cjs)"
    3. 실행 기록 `review-runs/<id>.json`(`lib.buildRunRecord`)을 먼저 씁니다. 게시 결과는 끝에서 다시 씁니다.
 2. 검사: `scan.scanFiles`(파일들, `<folder>` 예정 이름, `<message>` 커밋 메시지). 걸리면 파일 이름·줄·종류만 출력하고 `pending`에 보관한 뒤 종료 코드 2입니다.
 3. 확인(`config.confirmBeforePublish`가 `true`일 때)
-   - 미리보기 `tempRoot/<id>-preview/preview.txt`를 씁니다. 맨 위에 실행 ID, 폴더 이름, 게시 대상 주소를 적고, 파일마다 `===== <name> =====` 경계를 넣습니다.
-   - `deps.confirm({ previewPath, runId, folder, targetUrl })`을 부릅니다.
+   - 미리보기 `tempRoot/<id>-preview/preview.txt`를 씁니다. 맨 위에 실행 ID, 폴더 이름, 게시 대상(`displayTarget`)을 적고, 파일마다 `===== <name> =====` 경계를 넣습니다.
+   - `deps.confirm({ previewPath, runId, folder, displayTarget })`을 부릅니다.
    - `'yes'`가 아니면 `pending`에 보관하고 종료 코드 4입니다.
-   - 확인 뒤 게시 파일(메모리의 바이트가 아니라, 확인 중 바뀔 수 있는 `tempDir/publish-files/`의 파일)을 다시 읽어 SHA-256을 봅니다. 다르면 다시 읽은 내용으로 1-2와 2부터 다시 합니다.
+   - 확인 뒤 게시 파일(메모리의 바이트가 아니라, 확인 중 바뀔 수 있는 `tempDir/publish-files/`의 파일)을 다시 읽어 SHA-256을 봅니다. 다르면 모드에 따라 다릅니다.
+     - `run`: 다시 읽은 내용으로 1-2(해시, `run.json`), 2(검사), 3(확인)을 다시 합니다. 이때 실행 기록의 `runJson`과 `allSha256`은 아직 게시 전이므로 새 값으로 바꿔 씁니다. 이 반복은 최대 3번이고, 넘으면 종료 코드 5입니다.
+     - `republish`: 다시 만들지 않고 종료 코드 5로 멈춥니다. 보관 폴더와 실행 기록은 그대로 둡니다.
+   - Ruling: 일반 실행에서 실행 기록을 바꿔 쓰는 것은 아직 한 번도 게시되지 않았고, 바뀐 내용도 처음부터 다시 검사·확인을 받기 때문입니다. 한 번이라도 보관된 뒤(`-Publish`)에는 기록을 바꾸지 않습니다.
 4. 게시(`git.publish`). `onFolderChanged`는 `deps.confirm`을 다시 부릅니다. 결과는 공통 표대로 처리합니다.
 5. 완료 문구: 게시되면 실제 폴더 이름과 `완료. Claude에게 "검수 결과 확인"이라고 말해 주세요.`를 출력합니다.
 
@@ -1067,24 +1192,36 @@ test('forbidden value: exit 2, nothing pushed, value never printed, kept in pend
   expect(d.lines.join('\n')).toMatch(/codex\.md.*\d+.*ipv4/); expect(d.lines.join('\n')).not.toContain('10.20.30.40');
   expect(pending(d)).toEqual(['codex.md', 'gemini.md', 'run.json']);
 });
-test('confirm receives runId, folder and target url', async () => {
-  const seen: any[] = []; const d = makeDeps({ confirm: async (p: any) => (seen.push(p), 'yes') });
+test('confirm receives runId, folder and a display target without the raw url', async () => {
+  const seen: any[] = [];
+  const d = makeDeps({ confirm: async (p: any) => (seen.push({ ...p, text: readFileSync(p.previewPath, 'utf8') }), 'yes') });
   await runner.main([REQ], d);
-  expect(seen[0]).toMatchObject({ runId: RUN_ID, folder: `reviews/${FOLDER}`, targetUrl: d.r.results });
-  expect(readFileSync(seen[0].previewPath, 'utf8')).toMatch(/===== codex\.md =====[\s\S]*===== gemini\.md =====[\s\S]*===== run\.json =====/);
+  expect(seen[0]).toMatchObject({ runId: RUN_ID, folder: `reviews/${FOLDER}`, displayTarget: '<로컬 저장소>' });
+  expect(seen[0].text).toMatch(/===== codex\.md =====[\s\S]*===== gemini\.md =====[\s\S]*===== run\.json =====/);
+  expect(seen[0].text).not.toContain(d.r.results); expect(d.lines.join('\n')).not.toContain(d.r.results);
+  expect(readFileSync(runRecordPath(d), 'utf8')).not.toContain(d.r.results);
+  expect(existsSync(seen[0].previewPath)).toBe(false);
 });
 test('confirm no / eof → exit 4, nothing pushed, files kept in pending', async () => {
   for (const ans of ['no', 'eof'] as const) { const d = makeDeps({ confirm: async () => ans }); const head = remoteHead(d);
     expect(await runner.main([REQ], d)).toBe(4); assertNothingPublished(d, head);
     expect(pending(d)).toEqual(['codex.md', 'gemini.md', 'run.json']); }
 });
+test('a harmless change during confirm asks again before publishing', async () => {
+  let n = 0; const d = makeDeps({ confirm: async () => { if (n++ === 0) appendToPublishFile(d, 'codex.md', '\n추가 줄\n'); return 'yes'; } });
+  expect(await runner.main([REQ], d)).toBe(0); expect(n).toBe(2);
+  expect(remoteFile(d, 'codex.md')).toContain('추가 줄');
+});
+test('files changed on every confirm stop with 5 after 3 rounds', async () => { /* confirm always appends → exit 5, nothing pushed */ });
 test('files changed during confirm are rescanned and blocked', async () => {
   const d = makeDeps({ confirm: async ({ previewPath }: any) => { appendToPublishFile(d, 'codex.md', '\n10.20.30.40\n'); return 'yes'; } });
   const head = remoteHead(d);
   expect(await runner.main([REQ], d)).toBe(2); assertNothingPublished(d, head);
 });
 test('confirmBeforePublish false publishes without calling confirm', async () => { /* config flag; confirm spy never called; exit 0 */ });
-test('push_denied keeps pending and exits 3', async () => { /* results bare with denying pre-receive hook */ });
+test('push_denied keeps pending and exits 3', async () => { /* installHook(results, 'pre-receive', deny) */ });
+test('push error but actually published counts as published', async () => { /* setGitResultOverride for 'push' after the hook accepted → exit 0, no pending */ });
+test('unknown after push error keeps pending, exits 3 and tells the user to check before -Publish', async () => { /* override push failure + unreachable checkPublished */ });
 test('integrity failure exits 5 and keeps nothing in pending', async () => {
   // observer changes a file in the publish clone after 'add'
   expect(code).toBe(5); expect(pending(d)).toBeNull(); expect(runRecord(d).publish.state).toBe('not_published');
@@ -1095,8 +1232,8 @@ test('the preview folder survives being locked but does not raise exit 6', async
 });
 ```
 
-  - `appendToPublishFile`, `FOLDER`, `RUN_ID`, `REQ`는 시험 도우미입니다.
-  - 마지막 시험을 위해 `Deps`에 `removeDir: (p) => void`(기본 `fs.rmSync(p, { recursive: true, force: true })`)를 더합니다.
+  - `appendToPublishFile`, `remoteFile`, `runRecordPath`, `FOLDER`, `RUN_ID`, `REQ`는 시험 도우미입니다.
+  - 미리보기 내용은 `confirm` 안에서 읽어 둡니다. 실행이 끝나면 미리보기 폴더는 지워지기 때문입니다.
 
 - [ ] **Step 2: 실패 확인**
   - Run: `npm -w server exec vitest run test/review/runner-publish.test.ts`
@@ -1108,7 +1245,7 @@ test('the preview folder survives being locked but does not raise exit 6', async
 - [ ] **Step 5: 커밋**
 
 ```bash
-git add scripts/review/runner.cjs server/test/review/runner-publish.test.ts server/test/review/runner-helpers.ts
+git add scripts/review/runner.cjs scripts/review/lib.cjs server/test/review/runner-publish.test.ts server/test/review/runner-helpers.ts
 git commit -m "검수 실행기: 게시 준비, 검사, 확인, 게시"
 ```
 
@@ -1121,7 +1258,7 @@ git commit -m "검수 실행기: 게시 준비, 검사, 확인, 게시"
 - Test: `server/test/review/runner-rerun-publish.test.ts`
 
 **Interfaces:**
-- Consumes: `lib.parseRunRecord`, `git.isReachable`, `git.checkPublished`, Task 6의 `confirmAndPublish`, `keepPending`
+- Consumes: `lib.parseRunRecord`, `git.isReachable`, `git.checkPublished`, Task 6의 `confirmPrepared`(`'republish'` 모드), `publishPrepared`, `keepPending`
 - Produces: 없음(모드 두 개)
 
 **`-Rerun` (설계 5.3.1)**
@@ -1141,12 +1278,16 @@ git commit -m "검수 실행기: 게시 준비, 검사, 확인, 게시"
 | 3. 안의 항목이 모두 일반 파일이고 이름이 `codex.md`·`gemini.md`·`run.json` 가운데 하나임 | 5 |
 | 4. `run.json`이 JSON이고 `runId`가 `<id>`와 같음 | 5 |
 | 5. `review-runs/<id>.json`이 있고, `runJson`의 `commit`·`requestSha256`·`agents`의 상태·`files`가 보관본 `run.json`과 같으며, 보관 파일 전체의 SHA-256이 `allSha256`과 같음 | 5 |
-| 6. 현재 설정으로 다시 검사(2) → 확인(4) | 2 / 4 |
+| 6. 실행 기록과 보관 파일로 `PublishContext`를 복원하고, `confirmPrepared(…, 'republish')`로 현재 설정 검사와 확인을 함. 확인 중 파일이 바뀌면 5 | 2 / 4 / 5 |
 | 7. `git.checkPublished`: `published`이면 게시하지 않고 보관 폴더를 지운 뒤 0, `content_mismatch`이면 알리고 5, `unknown`이면 3, `not_published`이면 다음 단계 | |
-| 8. 새 게시 사본에서 `git.publish` | 공통 표 |
+| 8. `publishPrepared`. `git.publish`는 새 게시 사본에서 하고, 재시도마다 같은 실행 ID를 다시 확인함 | 공통 표 |
 | 9. 성공하면 보관 폴더를 지움 | |
 
-- 1–7에서 멈추면 보관 폴더를 그대로 둡니다.
+- 실패하거나 취소되어 멈추면 보관 폴더와 실행 기록을 그대로 둡니다. 예외는 두 가지뿐입니다.
+  - 7단계에서 같은 실행 ID와 같은 내용이 이미 게시된 것이 확인된 경우: 보관 폴더를 지우고 0으로 끝냅니다.
+  - 8단계 결과가 `published`(`already` 포함)인 경우: 보관 폴더를 지웁니다.
+- 8단계에서 무결성·작성자 검증이 실패해도(코드 5) 보관 폴더는 지우지 않습니다.
+- 실행 기록은 `exit`와 `publish`만 갱신합니다.
 
 - [ ] **Step 1: 실패하는 테스트 작성** (`runner-rerun-publish.test.ts`)
 
@@ -1172,7 +1313,7 @@ test('-Publish republishes a cancelled run and removes pending', async () => {
 });
 test.each([
   ['not a uuid', 'bad-id'],
-  ['pending is a symlink', 'symlink'],           // skipIf win32 for symlink creation; junction variant on win32
+  ['pending is a link', 'link'],                 // win32: fs.symlinkSync(absTarget, link, 'junction'); others: 'dir' symlink
   ['extra file', 'extra'],
   ['nested dir', 'subdir'],
   ['run.json not json', 'badjson'],
@@ -1188,6 +1329,15 @@ test('-Publish rescans with the current config: a term added since blocks with 2
   expect(code).toBe(2); assertNothingPublished(d, head); expect(pending(d)).not.toBeNull();
 });
 test('-Publish asks again and a refusal keeps pending with 4', async () => { /* confirm 'no' on republish */ });
+test('-Publish: a file changed during confirm stops with 5 and keeps pending and the record unchanged', async () => {
+  // record bytes before; confirm appends to the pending codex.md copy in the publish dir
+  expect(code).toBe(5); assertNothingPublished(d, head);
+  expect(readFileSync(runRecordPath(d), 'utf8')).toMatch(sameRunJsonAndHashesAs(before));
+});
+test('two concurrent -Publish of the same run publish it once', async () => {
+  const [a, b] = await Promise.all([runner.main(['-Publish', RUN_ID], dA), runner.main(['-Publish', RUN_ID], dB)]);
+  expect([a, b].sort()).toEqual([0, 0]); expect(runFoldersFor(d.r, RUN_ID)).toHaveLength(1);
+});
 test('-Publish finds the same run already remote with same content: deletes pending, no push', async () => {
   // publish once, then copy files back to pending as if push had been thought failed
   expect(code).toBe(0); expect(pushCount(d)).toBe(0); expect(pending(d)).toBeNull();
@@ -1240,13 +1390,19 @@ git commit -m "검수 실행기: 다시 실행과 다시 게시"
 
 **`-SelfTest` (설계 5.6)**
 - 사용자 설정 파일을 읽지 않습니다. 시험용 설정(`forbiddenTerms: ['selftest-term']`)을 코드에 둡니다.
+- 환경을 따로 만듭니다. `deps.env`를 복사한 뒤 `HOME`, `USERPROFILE`을 자체 시험 폴더의 `home`으로, `CODEX_HOME`을 `home/.codex`로 바꿉니다. 이 `home`에 아래를 만듭니다.
+  - `.gemini/settings.json`(`{ "selectedAuthType": "oauth-personal" }`)
+  - 빈 `.gitconfig`
+- 실제 CLI 로그인과 사용자 git 설정에 기대지 않습니다. 가짜 CLI의 `login status`는 성공을 답합니다.
+- 작업 저장소를 만들 때의 커밋은 `git.runGit(ctx, 'local', …)`으로 합니다. 고정 작성자가 쓰이므로 전역 작성자가 없는 CI에서도 됩니다.
 - 예전 폴더 자동 정리를 하지 않습니다.
 - 임시 폴더 안에 아래를 만듭니다.
   - 작업 저장소와 그 원격(bare). 판정 줄이 든 요청문 하나를 커밋합니다.
   - 결과 bare 저장소
 - `repo`, `publishUrl`, `homedir`, `dataRoot`, `tempRoot`를 모두 그 안으로 돌린 `Deps`로 `SELFTEST_CASES`를 차례로 돌립니다.
   - `resolveCli`는 `selftest-agent.cjs`를 가리킵니다. 이 파일은 `ok`·`leak` 두 모드와 `--help`·`--version`·`login status` 응답만 있습니다.
-  - `confirm`은 경우에 적힌 값을 돌려주는 함수입니다. 이 함수는 받은 `targetUrl`이 시험 결과 bare 경로가 아니면 throw합니다.
+  - `confirm`은 경우에 적힌 값을 돌려주는 함수입니다.
+  - 게시 대상 검사는 `confirm`이 아니라 흐름 안에서 합니다. `-SelfTest`에서는 `git.publish`를 부르기 직전에 `url`이 시험 결과 bare 경로와 같은지 보고, 다르면 throw합니다.
 - 각 경우의 종료 코드와 게시 여부가 기대와 같으면 `통과: <이름>`을 출력합니다. 모두 같으면 0, 하나라도 다르면 1입니다.
 - 실제 `git.remoteUrl`, 사용자 저장소, 사용자 홈은 쓰지 않습니다.
 - 다른 인자와 함께 쓸 수 없습니다. 이것은 `parseArgs`가 이미 막습니다.
@@ -1274,9 +1430,14 @@ test('-SelfTest returns 0 and every git call stays inside its own temp root', as
   const d = makeDeps();
   expect(await runner.main(['-SelfTest'], d)).toBe(0);
   const root = selfTestRoot(d);                        // the tempRoot subfolder -SelfTest created, read from its output line
-  for (const c of calls) { expect(c.cwd.startsWith(root)).toBe(true); for (const a of c.args) expect(a).not.toContain(d.r.root); }
-  expect(calls.some((c) => c.args.includes('origin') && !c.cwd.startsWith(root))).toBe(false);
+  const inside = (p: string) => { const rel = relative(root, p); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
+  for (const c of calls) { expect(inside(c.cwd)).toBe(true); for (const a of c.args) expect(a).not.toContain(d.r.root); }
   expect(existsSync(join(d.dataRoot, 'review-runs'))).toBe(false);     // user dataRoot untouched
+  expect(statSync(join(d.homedir, '.gemini/settings.json')).mtimeMs).toBe(homeGeminiMtimeBefore);   // user home not touched
+});
+test('-SelfTest passes with an empty user home and no user git identity', async () => {
+  const d = makeDeps({ homedir: tempDir(), env: { HOME: tempDir(), USERPROFILE: tempDir() } });
+  expect(await runner.main(['-SelfTest'], d)).toBe(0);
 });
 test('-SelfTest never reads the user config', async () => {
   const d = makeDeps({ config: 'not json' }); expect(await runner.main(['-SelfTest'], d)).toBe(0);
@@ -1299,7 +1460,7 @@ test('-SelfTest fails with 1 when a case does not match', async () => {
 - [ ] **Step 5: 커밋**
 
 ```bash
-git add scripts/review/runner.cjs scripts/review/selftest-agent.cjs server/test/review/runner-check-selftest.test.ts
+git add scripts/review/runner.cjs scripts/review/selftest-agent.cjs server/test/review/runner-check-selftest.test.ts server/test/review/runner-helpers.ts
 git commit -m "검수 실행기: 사전 확인과 자체 시험"
 ```
 
@@ -1318,8 +1479,8 @@ git commit -m "검수 실행기: 사전 확인과 자체 시험"
 **정한 것**
 - **종료 절차:** `once` 래퍼로 한 번만 실행합니다. Ctrl+C, 제한 시간, 오류가 겹쳐도 한 번입니다.
   1. `controller.abort()`를 부릅니다. 이후 git과 AI는 새 작업이나 재시도를 시작하지 않습니다.
-  2. 살아 있는 핸들마다 `kill()`을 부릅니다.
-  3. 진행 중인 `git.publish`가 있으면 그것이 끝날 때까지 기다립니다. 그 결과가 게시 상태입니다.
+  2. **모든** 핸들의 `kill()`을 부릅니다. 이미 끝난 핸들은 자기 `killConfirmed`를 돌려줍니다(Task 4). 그래서 시간 초과로 먼저 끝났지만 종료를 확인하지 못한 AI도 정리 실패로 잡힙니다.
+  3. 진행 중인 `git.publish`가 있으면 그것이 끝날 때까지 기다립니다. push가 시작됐으면 `publish`가 끝나기를 기다리는 시간은 `finishOnAbort`의 60초와 재확인 시간을 합친 것입니다. 그 결과가 게시 상태이고, 기록은 흐름 한 곳에서만 합니다. 종료 절차는 게시 결과를 따로 쓰지 않습니다.
   4. 모든 `kill()`이 `true`이면 사본과 게시 사본을 지웁니다. 하나라도 `false`이거나 지우지 못하면 지우지 않고 `cleanupFailed`로 둡니다.
   5. 요약을 출력하고, 실행 기록의 `exit`와 `publish`를 갱신합니다.
 - **SIGINT:** 종료 절차를 부르고 `interrupted: true`로 둡니다. 두 번째 SIGINT는 무시하고 "정리 중입니다" 한 줄을 냅니다.
@@ -1354,17 +1515,19 @@ test('SIGINT during agents: tree killed, copies removed, exit 130, not_published
   expect(d.lines.filter((l) => l.includes('정리 중입니다')).length).toBe(1);
   expect(readdirSync(d.tempRoot).filter(isUuid)).toEqual([]);
 });
-test('SIGINT during push: waits for the push and reports the real state', async () => {
-  // results bare pre-receive hook sleeps 2s then accepts; fire signal 200ms after the observer sees 'push'
-  expect(code).toBe(130); expect(d.lines.join('\n')).toMatch(/published|not_published/);
-  expect(runRecord(d).publish.state === 'published').toBe(remoteHead(d) !== head);
+test('SIGINT during push: the push finishes and the run reports published with 130', async () => {
+  // installHook(results, 'pre-receive', 'touch "$STARTED"; sleep 2; exit 0'); fire signal after waitFor(STARTED)
+  expect(code).toBe(130); expect(runRecord(d).publish.state).toBe('published'); expect(remoteHead(d)).not.toBe(head);
+  expect(pending(d)).toBeNull();
 });
 test('SIGINT during git clone stops the clone and starts no later step', async () => {
   // observer fires the signal at the first 'fetch' of makeReviewCopy; no agent starts; no 'push'
   expect(code).toBe(130); expect(d.spawned('codex') + d.spawned('gemini')).toBe(0);
 });
 test('cleanup failure after a successful publish: exit 6, original 1, publish still reported', async () => {
-  // codex ok; gemini 'hang' with timeoutMs 500 and deps.runAgent wrapping the real one so gemini kill() resolves false
+  // codex ok; gemini 'hang' with timeoutMs 500. deps.runAgent wraps the real one: for gemini, done resolves with
+  // { ...raw, killConfirmed: false } and kill() resolves false (spy). The real process is killed by the test in finally.
+  expect(geminiKillSpy).toHaveBeenCalled();
   expect(code).toBe(6);
   const out = d.lines.join('\n');
   expect(out).toContain('검수 결과 게시 완료'); expect(out).toContain('다시 게시할 필요는 없습니다'); expect(out).toMatch(/정리 실패로 임시 사본 \d+개가 남았습니다/);
@@ -1372,7 +1535,8 @@ test('cleanup failure after a successful publish: exit 6, original 1, publish st
   expect(existsSync(join(d.tempRoot, RUN_ID))).toBe(true);
 });
 test('old folders are cleaned only when eligible, by kind', async () => {
-  // tempRoot: stale UUID dir with dead pid (removed), same with live pid (kept), symlink to outside dir (kept, target untouched), fresh dir (kept),
+  // tempRoot: stale UUID dir with dead pid (removed), same with live pid (kept), link to an outside dir named as a UUID (kept, target untouched;
+  //           win32: fs.symlinkSync(absTarget, link, 'junction')), fresh dir (kept),
   //           stale "<uuid>-preview" (removed), "notes" dir (kept)
   // dataRoot/review-pending: 31-day UUID dir (removed), 29-day (kept); review-runs: 31-day <uuid>.json (removed), other.json (kept)
 });
@@ -1454,7 +1618,8 @@ test('no source file under scripts/review mentions the bypass flag', () => { /* 
     - 스캔 결과가 비어야 합니다. `*.invalid`는 허용 호스트이고 `forbiddenHosts`는 시험 옵션에서 비웠으므로 `host` 종류도 나오지 않아야 합니다.
   - `README.md`
     - 설치: Node, git 인증, 두 CLI 로그인, 설정 파일 복사
-    - 명령별 사용법, 종료 코드 표, 한계(설계 3절)
+    - 명령별 사용법, 종료 코드 표, 한계(설계 3절, 그리고 래퍼가 먼저 끝나면 자식 프로세스가 남을 수 있다는 점)
+    - `unknown`으로 끝났을 때는 결과 브랜치를 먼저 확인하고 `-Publish`하라는 안내
     - **Claude 쪽 절차:** 설계 5.8을 그대로 옮깁니다. 결과를 고르는 순서, 합치는 규칙, "믿을 수 없는 검토 자료" 규칙을 넣습니다.
     - 요청문에 판정 줄을 넣어야 한다는 규칙도 적습니다.
   - `docs/review-runner-field-check.md`: 설계 7절의 1–7을 체크 목록으로 옮깁니다. 공유 주의 문구도 넣습니다.
@@ -1521,4 +1686,33 @@ git commit -m "검수 실행기: PowerShell 입구, 사용법, 현장 확인 목
 | C-P-23 `toHaveProperty`의 점 해석 | `Object.hasOwn`과 키 목록 비교로 바꿨습니다(Task 1) |
 | A-P-05 정리 실패 시험 모순 | 한쪽은 성공, 다른 쪽은 `kill()` 실패인 경우로 정해 `original`을 1로 고쳤습니다(Task 9) |
 | A-P-08 실행 기록 형태 | `buildRunRecord`/`parseRunRecord`로 형태를 정했습니다(Task 1) |
+
+## 2차 검수 반영
+
+판정은 Codex가 "고친 뒤 구현", Antigravity가 "그대로 구현"이었습니다. 번호 앞에 Codex는 `C-`, Antigravity는 `A-`를 붙였습니다.
+
+| 지적 | 반영 |
+|---|---|
+| C-Q-01, A-Q-03① Codex 플랫폼 패키지 탐색 | 실행 파일을 직접 찾지 않습니다. 진입 JS로 `--version`을 실행해 판단합니다(`probeCli`, Task 4·5) |
+| C-Q-02, A-Q-04① `checkPublished` 결과 변환 | 변환 표를 넣었습니다. `published`/`push_error`, 중단 조합을 종료 코드 표에 더했습니다(Task 3, 5–9 공통) |
+| C-Q-03, A-Q-01 무결성 시험이 인덱스를 못 바꿈 | observer는 실행 직전에 부르고, 다시 `git add`하는 경우와 작업 파일만 바꾸는 경우를 나눠 시험합니다(Task 3) |
+| C-Q-04 재게시 중 실행 기록 덮어쓰기 | `confirmPrepared`에 `run`/`republish` 모드를 두고, 재게시 중 변경은 5로 멈춥니다. 실행 기록의 처음 부분은 바꾸지 않습니다(Task 1, 6, 7) |
+| C-Q-05 게시 대상 주소 노출 | `displayRemote`로 바꾼 값만 보여 주고, 원래 주소가 화면·미리보기·기록에 없는지 시험합니다(Task 1, 6) |
+| C-Q-06, A-Q-02② 래퍼 선종료 시험 | 자식이 남는 것을 정상으로 단언하지 않고, 멈추지 않는지만 봅니다. 결과는 기록으로 남기고 `finally`로 정리합니다. 판단은 현장 확인으로 넘깁니다(Task 4) |
+| C-Q-07 push 중단 | push는 끝날 때까지 기다리고(최대 60초), 강제로 끝냈으면 3번 재확인한 뒤 `unknown`으로 둡니다. 기록은 흐름 한 곳에서만 합니다(Task 3, 9) |
+| C-Q-08 `Deps` 필드 | 최종 `Deps`와 `TestOverrides`, `TestDeps`를 공통 절에 선언했습니다 |
+| C-Q-09, A-Q-02④ 실행 횟수 집계 | 가짜 CLI가 호출 종류를 기록하고, `spawned`는 본 검수만 셉니다(Task 4, 5–9 공통) |
+| C-Q-10 미리보기 시험 시점 | `confirm` 안에서 읽고, 끝난 뒤 지워졌는지도 봅니다(Task 6) |
+| C-Q-11 `RunState` 부족 | `AgentResult`, `RunState`, `RunHandle`, `PublishContext`를 공통 절에 정했습니다 |
+| C-Q-12, A-Q-03③ 보관 폴더 규칙 충돌, 확인·게시 묶음 | 예외 두 가지를 적고, 확인(`confirmPrepared`)과 게시(`publishPrepared`)를 나눴습니다(Task 6, 7) |
+| C-Q-13, A-Q-04④ 훅 조건 | `installHook`(LF, BOM 없음, 0755)과 실행 표시 파일, 고정 대기 대신 표시 기다리기를 정했습니다(Task 3) |
+| C-Q-14, A-Q-04④ 시험 제한 시간 | 통합 시험 60초, barrier 10초, 시험마다 새 barrier 폴더, `afterEach` 정리(Task 3, 4) |
+| C-Q-15, A-Q-04③ `-SelfTest` 환경 | 홈·`CODEX_HOME`·Gemini 설정을 자체 시험 폴더에 만들고, 로컬 모드로 커밋하며, `path.relative`로 경계를 봅니다(Task 8) |
+| C-Q-16 `checkPublished` 오탐 시험 | 실행 ID로는 없고 `rerunOf`와 본문에만 있는 ID, 같은 ID의 다른 내용 폴더를 시험합니다(Task 3) |
+| C-Q-17 동시 재게시 | 재시도마다 같은 실행 ID를 다시 확인합니다. 동시 `-Publish` 시험을 넣었습니다(Task 3, 7) |
+| C-Q-18, A-Q-02③ 정리 실패 주입 | `RawRun.killConfirmed`를 두고, 정리 단계가 모든 핸들의 `kill()`을 부릅니다(Task 4, 9) |
+| A-Q-02① `runGit`의 `detached` | 명시했습니다(Task 3) |
+| A-Q-03② 로그인 확인 환경 | `runCli`도 `childEnv`를 씁니다(Task 5–9 공통, Task 5) |
+| A-Q-03④ 금지 값 결과 보관 | 보관하는 이유를 Ruling으로 적었습니다. 확인 중 변경은 확인까지 다시 거치고 3번이 넘으면 멈춥니다(Task 5–9 공통, Task 6) |
+| A-Q-04② CRLF 시험 | 전역 `core.autocrlf=true`, `.gitattributes` 없이 시험합니다(Task 3) |
 
