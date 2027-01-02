@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -11,6 +11,8 @@ const mod = (name: string) => require(join(ROOT, 'scripts/review', name));
 export const lib = mod('lib.cjs');
 export const scan = mod('scan.cjs');
 export const git = mod('git.cjs');
+export const agents = mod('agents.cjs');
+export const FAKE_AGENT = join(ROOT, 'server/test/review/fixtures/fake-agent.cjs');
 
 export function tempDir(prefix = 'biny-review-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -99,4 +101,46 @@ export async function waitFor(file: string, timeoutMs = 20_000): Promise<void> {
     if (Date.now() > end) throw new Error(`timeout waiting for ${file}`);
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+const PKG = { codex: { name: '@openai/codex', bin: 'bin/codex.js' }, gemini: { name: '@google/gemini-cli', bin: 'bundle/gemini.js' } } as const;
+type Kind = keyof typeof PKG;
+
+function npmCmd(kind: Kind): string {
+  const js = `%dp0%\\node_modules\\${PKG[kind].name.replace('/', '\\')}\\${PKG[kind].bin.replace('/', '\\')}`;
+  return ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "${js}" %*`, ''].join('\r\n');
+}
+
+// npm이 만드는 .cmd 래퍼와 패키지 모양(정적 탐색 시험용)
+export function writeCmdFixture(dir: string, kind: Kind, entryBody = '// entry\n'): string {
+  const pkgDir = join(dir, 'node_modules', ...PKG[kind].name.split('/'));
+  const entry = join(pkgDir, ...PKG[kind].bin.split('/'));
+  mkdirSync(join(entry, '..'), { recursive: true });
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: PKG[kind].name, bin: { [kind]: PKG[kind].bin } }));
+  writeFileSync(entry, entryBody);
+  writeFileSync(join(dir, `${kind}.cmd`), npmCmd(kind));
+  return entry;
+}
+
+// 실제로 실행되는 가짜 CLI. 진입 JS가 fake-agent.cjs를 부른다.
+export function installRunnableCli(dir: string, kind: Kind): string {
+  const entry = writeCmdFixture(dir, kind, `require(${JSON.stringify(FAKE_AGENT)}).main(${JSON.stringify(kind)});\n`);
+  if (process.platform !== 'win32') {
+    const w = join(dir, kind);
+    writeFileSync(w, `#!/bin/sh\nexec "${process.execPath}" "${entry}" "$@"\n`);
+    chmodSync(w, 0o755);
+  }
+  return entry;
+}
+export const runnable = (entry: string) => ({ command: process.execPath, prefixArgs: [entry] });
+
+export function isAlive(pid: number): boolean {
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform === 'linux') {
+    try { if (/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))) return false; } catch { return false; }
+  }
+  return true;
 }

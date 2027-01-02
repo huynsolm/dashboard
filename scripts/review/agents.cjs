@@ -1,0 +1,341 @@
+'use strict';
+// AI CLI: 실행 파일 찾기, 도움말·인증 확인, 실행(제한 시간·트리 종료), 결과 판정.
+const { spawn, spawnSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const lib = require('./lib.cjs');
+
+const PKG = {
+  codex: { name: '@openai/codex', bin: 'codex' },
+  gemini: { name: '@google/gemini-cli', bin: 'gemini' },
+};
+const GEMINI_PROMPT = 'Follow the instructions given on standard input.';
+const STRIP_ENV = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
+  'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+const GEMINI_CONFLICT_KEYS = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_APPLICATION_CREDENTIALS'];
+const KILL_WAIT_MS = 10e3;
+
+const envGet = (env, key) => {
+  const k = Object.keys(env || {}).find((x) => x.toUpperCase() === key);
+  return k === undefined ? undefined : env[k];
+};
+const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+
+// ---- 실행 파일 찾기 ----
+function searchPath(name, env, platform) {
+  const dirs = String(envGet(env, 'PATH') || '').split(platform === 'win32' ? ';' : ':').map((d) => d.replace(/^"|"$/g, '')).filter(Boolean);
+  const exts = platform === 'win32'
+    ? String(envGet(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.trim().toLowerCase()).filter(Boolean)
+    : [''];
+  for (const d of dirs) for (const e of exts) {
+    const p = path.join(d, name + e);
+    if (isFile(p)) return p;
+  }
+  return null;
+}
+
+function binFromPackage(pkgDir, binName) {
+  try {
+    const pj = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+    const rel = typeof pj.bin === 'string' ? pj.bin : pj.bin && pj.bin[binName];
+    if (typeof rel !== 'string') return null;
+    const js = path.join(pkgDir, ...rel.split('/'));
+    return isFile(js) ? js : null;
+  } catch { return null; }
+}
+
+function jsFromCmd(cmdPath) {
+  let text;
+  try { text = fs.readFileSync(cmdPath, 'utf8'); } catch { return null; }
+  const m = /"%(?:~?dp0)%?\\([^"%]+\.[cm]?js)"/i.exec(text);
+  if (!m) return null;
+  const js = path.join(path.dirname(cmdPath), ...m[1].split('\\'));
+  return isFile(js) ? js : null;
+}
+
+function defaultNpmRoot(env, platform) {
+  const npm = searchPath('npm', env, platform);
+  if (!npm) return null;
+  let cmd = npm;
+  let args = ['root', '-g'];
+  if (platform === 'win32') {
+    if (/\.(cmd|bat)$/i.test(npm)) {
+      const js = path.join(path.dirname(npm), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+      if (!isFile(js)) return null;
+      cmd = process.execPath; args = [js, ...args];
+    } else if (!/\.exe$/i.test(npm)) return null;
+  }
+  const r = spawnSync(cmd, args, { env, shell: false, windowsHide: true, encoding: 'utf8', timeout: 30e3 });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
+function resolveCli(kind, env, platform = process.platform, opts = {}) {
+  const pkg = PKG[kind];
+  if (!pkg) return { ok: false, state: 'cli_unsupported', reason: 'unknown_kind' };
+  const found = searchPath(kind, env, platform);
+  if (!found) return { ok: false, state: 'cli_missing', reason: 'not_on_path' };
+  if (platform !== 'win32' || /\.exe$/i.test(found)) return { ok: true, command: found, prefixArgs: [] };
+  if (!/\.(cmd|bat)$/i.test(found)) return { ok: false, state: 'cli_unsupported', reason: 'no_entry' };
+  const pkgParts = pkg.name.split('/');
+  let js = binFromPackage(path.join(path.dirname(found), 'node_modules', ...pkgParts), pkg.bin) || jsFromCmd(found);
+  if (!js) {
+    const root = (opts.npmRoot || defaultNpmRoot)(env, platform);
+    if (root) js = binFromPackage(path.join(root, ...pkgParts), pkg.bin);
+  }
+  if (!js) return { ok: false, state: 'cli_unsupported', reason: 'no_entry' };
+  return { ok: true, command: process.execPath, prefixArgs: [js] };
+}
+
+// ---- 도움말, 인자, 환경 ----
+const HELP_COMMANDS = { codex: { global: ['--help'], exec: ['exec', '--help'] }, gemini: { global: ['--help'] } };
+
+function hasOpt(text, opt) { return new RegExp(`(?<![\\w-])${opt.replace(/[-]/g, '\\-')}(?![\\w-])`).test(text || ''); }
+function hasWord(text, w) { return new RegExp(`(?<![\\w-])${w.replace(/[-]/g, '\\-')}(?![\\w-])`).test(text || ''); }
+
+function helpSupports(kind, texts, ignoreUserConfig) {
+  const need = kind === 'codex'
+    ? [['global', '--ask-for-approval', 'never'], ['exec', '--sandbox', 'read-only'], ['exec', '--cd'], ['exec', '--output-last-message'],
+      ['exec', '--skip-git-repo-check'], ['exec', '--ephemeral'], ...(ignoreUserConfig ? [['exec', '--ignore-user-config']] : [])]
+    : [['global', '--approval-mode', 'plan'], ['global', '--output-format', 'json']];
+  const missing = [];
+  for (const [where, opt, value] of need) {
+    const t = texts[where] || '';
+    if (!hasOpt(t, opt)) missing.push(opt);
+    else if (value && !hasWord(t, value)) missing.push(`${opt} ${value}`);
+  }
+  return { ok: missing.length === 0, missing };
+}
+
+function buildArgs(kind, p) {
+  if (kind === 'codex') {
+    return ['--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only', '--cd', p.copyDir, '--skip-git-repo-check', '--ephemeral',
+      '--output-last-message', p.outFile, ...(p.ignoreUserConfig ? ['--ignore-user-config'] : []), '-'];
+  }
+  return ['--approval-mode', 'plan', '--output-format', 'json', '-p', GEMINI_PROMPT];
+}
+
+function childEnv(base) {
+  const out = {};
+  for (const [k, v] of Object.entries(base || {})) if (v !== undefined && !STRIP_ENV.includes(k.toUpperCase())) out[k] = v;
+  return out;
+}
+
+// ---- 인증 판정 (설계 5.6-6) ----
+function readOptional(p) {
+  try { return { text: fs.readFileSync(p, 'utf8') }; } catch (e) { return e && e.code === 'ENOENT' ? { missing: true } : { error: true }; }
+}
+
+function codexAuth(c) {
+  const ls = c.loginStatus;
+  if (!ls || ls.code !== 0) return { ok: false, reason: 'status_unreadable' };
+  const text = `${ls.stdout || ''}\n${ls.stderr || ''}`;
+  if (/not logged in|logged out|no credentials|expired/i.test(text)) return { ok: false, reason: 'status_unreadable' };
+  if (/API key/i.test(text)) return { ok: false, reason: 'unsupported_method' };
+  if (!/^Logged in using ChatGPT\b/m.test(text)) return { ok: false, reason: 'status_unreadable' };
+  if (c.ignoreUserConfig) return { ok: true };
+  const home = envGet(c.env, 'CODEX_HOME') || path.join(c.homedir, '.codex');
+  const f = readOptional(path.join(home, 'config.toml'));
+  if (f.missing) return { ok: true };
+  if (f.error) return { ok: false, reason: 'config_unparsable' };
+  for (const raw of f.text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    if (line.startsWith('[')) break;
+    const m = /^model_provider\s*=\s*(.+)$/.exec(line);
+    if (m) {
+      const v = m[1].trim().replace(/^["']|["']$/g, '');
+      if (v !== 'openai') return { ok: false, reason: 'other_provider' };
+    }
+  }
+  return { ok: true };
+}
+
+function dotenvHasKey(text) {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m || !GEMINI_CONFLICT_KEYS.includes(m[1].toUpperCase())) continue;
+    const v = m[2].replace(/\s+#.*$/, '').trim().replace(/^["']|["']$/g, '').trim();
+    if (v) return true;
+  }
+  return false;
+}
+
+function geminiAuth(c) {
+  const f = readOptional(path.join(c.homedir, '.gemini', 'settings.json'));
+  if (f.error) return { ok: false, reason: 'config_unparsable' };
+  if (f.missing) return { ok: false, reason: 'status_unreadable' };
+  let s;
+  try { s = JSON.parse(f.text); } catch { return { ok: false, reason: 'config_unparsable' }; }
+  const top = s && typeof s.selectedAuthType === 'string' ? s.selectedAuthType : undefined;
+  const nested = s && s.security && s.security.auth && typeof s.security.auth.selectedType === 'string' ? s.security.auth.selectedType : undefined;
+  if (top && nested && top !== nested) return { ok: false, reason: 'conflict' };
+  const type = top || nested;
+  if (!type) return { ok: false, reason: 'status_unreadable' };
+  if (type !== 'oauth-personal') return { ok: false, reason: 'unsupported_method' };
+  const files = [];
+  for (let d = path.resolve(c.cwd); ; d = path.dirname(d)) {
+    files.push(path.join(d, '.env'), path.join(d, '.gemini', '.env'));
+    if (path.dirname(d) === d) break;
+  }
+  files.push(path.join(c.homedir, '.gemini', '.env'), path.join(c.homedir, '.env'));
+  for (const p of files) {
+    const r = readOptional(p);
+    if (r.error) return { ok: false, reason: 'config_unparsable' };
+    if (r.text !== undefined && dotenvHasKey(r.text)) return { ok: false, reason: 'conflict' };
+  }
+  if (GEMINI_CONFLICT_KEYS.some((k) => envGet(c.env, k) !== undefined)) return { ok: false, reason: 'conflict' };
+  return { ok: true };
+}
+
+function checkAuth(kind, c) {
+  return kind === 'codex' ? codexAuth(c) : geminiAuth(c);
+}
+
+// ---- 실행 ----
+function killTree(pid, platform = process.platform) {
+  return new Promise((resolve) => {
+    if (!pid) return resolve(false);
+    if (platform === 'win32') {
+      const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      return resolve(r.status === 0);
+    }
+    try { process.kill(-pid, 'SIGKILL'); return resolve(true); } catch { /* 그룹이 아님 */ }
+    try { process.kill(pid, 'SIGKILL'); return resolve(true); } catch { return resolve(false); }
+  });
+}
+
+function spawnCli(cli, args, o) {
+  return spawn(cli.command, [...cli.prefixArgs, ...args], {
+    cwd: o.cwd, env: o.env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: [o.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+  });
+}
+
+function runAgent(kind, p) {
+  if (kind === 'codex' && p.outFile) {
+    if (fs.existsSync(p.outFile)) {
+      try { fs.rmSync(p.outFile); } catch { throw new Error('stale_output'); }
+      if (fs.existsSync(p.outFile)) throw new Error('stale_output');
+    }
+  }
+  const t0 = Date.now();
+  let child;
+  let spawnError = null;
+  try { child = spawnCli(p.cli, p.args, { cwd: p.cwd, env: p.env, stdin: true }); } catch (e) { spawnError = e; }
+  let closed = false;
+  let killConfirmed = null;
+  let killing = null;
+  let timedOut = false;
+  let aborted = false;
+  let closedResolve;
+  const closedP = new Promise((r) => { closedResolve = r; });
+  const out = [];
+  const err = [];
+  const doKill = () => {
+    if (killing) return killing;
+    killing = (async () => {
+      if (closed) return true;
+      await killTree(child && child.pid);
+      const ok = await Promise.race([closedP.then(() => true), new Promise((r) => setTimeout(() => r(false), KILL_WAIT_MS))]);
+      killConfirmed = ok;
+      return ok;
+    })();
+    return killing;
+  };
+  const promise = new Promise((resolve) => {
+    const finish = (code) => {
+      clearTimeout(timer);
+      if (p.signal) p.signal.removeEventListener('abort', onAbort);
+      resolve({
+        code, timedOut, aborted, killConfirmed: killing ? killConfirmed : null,
+        stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), seconds: Math.round((Date.now() - t0) / 100) / 10,
+      });
+    };
+    const onAbort = () => { aborted = true; doKill().then((ok) => { if (!ok) finish(null); }); };
+    const timer = setTimeout(() => { timedOut = true; doKill().then((ok) => { if (!ok) finish(null); }); }, p.timeoutMs);
+    if (spawnError || !child) { err.push(Buffer.from(String(spawnError && spawnError.message))); closed = true; closedResolve(); finish(null); return; }
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => err.push(d));
+    child.stdin.on('error', () => { /* 자식이 입력을 읽기 전에 끝나도 괜찮다 */ });
+    child.on('error', (e) => { err.push(Buffer.from(String(e && e.message))); });
+    child.on('close', (code) => {
+      closed = true; closedResolve();
+      // 종료를 확인하는 중이면 그 결과를 기다려 killConfirmed를 채운다.
+      if (killing) killing.then(() => finish(code)); else finish(code);
+    });
+    if (p.signal) {
+      if (p.signal.aborted) onAbort(); else p.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    child.stdin.end(p.prompt, 'utf8');
+  });
+  const kill = async () => {
+    if (closed && !killing) return true;
+    if (closed && killing) { await killing; return killConfirmed !== false; }
+    return doKill();
+  };
+  return { promise, kill, pid: child ? child.pid : 0 };
+}
+
+function runCli(cli, args, env, timeoutMs = 10e3) {
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawnCli(cli, args, { env, cwd: undefined, stdin: false }); } catch (e) { resolve({ code: null, stdout: '', stderr: String(e && e.message) }); return; }
+    const out = [];
+    const err = [];
+    const timer = setTimeout(() => { killTree(child.pid); }, timeoutMs);
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => err.push(d));
+    child.on('error', (e) => err.push(Buffer.from(String(e && e.message))));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+    });
+  });
+}
+
+async function probeCli(kind, cli, runCliFn, env) {
+  const r = await runCliFn(cli, ['--version'], env, 10e3);
+  if (r.code === 0) return { ok: true, version: (r.stdout.split(/\r?\n/).find((l) => l.trim()) || '').trim() };
+  const text = `${r.stdout || ''}\n${r.stderr || ''}`;
+  if (kind === 'codex' && /optional dependenc|platform|Cannot find module|not (found|installed)/i.test(text)) {
+    return { ok: false, state: 'cli_missing', reason: 'no_platform_package' };
+  }
+  return { ok: false, state: 'cli_unsupported', reason: 'version_failed' };
+}
+
+// ---- 결과 판정 ----
+function judgeRun(kind, raw, outFileText, allowed) {
+  if (raw.timedOut) return { state: 'timeout', reason: null };
+  if (raw.code !== 0) {
+    const text = `${raw.stderr || ''}\n${raw.stdout || ''}`;
+    if (/login|auth|credential/i.test(text)) return { state: 'auth_expired', reason: null };
+    if (/quota|rate limit|429/i.test(text)) return { state: 'quota', reason: null };
+    return { state: 'failed', reason: null };
+  }
+  let answer;
+  let model = null;
+  if (kind === 'codex') {
+    if (outFileText === null || outFileText === undefined || !outFileText.trim()) return { state: 'invalid_output', reason: 'empty' };
+    answer = outFileText;
+  } else {
+    const s = String(raw.stdout || '').trim();
+    if (!s.startsWith('{')) return { state: 'invalid_output', reason: 'json_prefix' };
+    let j;
+    try { j = JSON.parse(s); } catch { return { state: 'invalid_output', reason: 'json_parse' }; }
+    if (j && j.error) return { state: 'failed', reason: 'cli_error' };
+    if (!j || typeof j.response !== 'string' || !j.response.trim()) return { state: 'invalid_output', reason: 'empty' };
+    answer = j.response;
+    const models = j.stats && j.stats.models && typeof j.stats.models === 'object' ? Object.keys(j.stats.models) : [];
+    if (models.length === 1) model = models[0];
+  }
+  const v = lib.judgeAnswer(answer, allowed);
+  if (!v.ok) return { state: 'invalid_output', reason: v.reason };
+  return { state: 'ok', reason: null, answer, model };
+}
+
+module.exports = {
+  PKG, GEMINI_PROMPT, HELP_COMMANDS, resolveCli, probeCli, helpSupports, buildArgs, childEnv, checkAuth, killTree,
+  runAgent, runCli, judgeRun,
+};
