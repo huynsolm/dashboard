@@ -7,11 +7,13 @@ const crypto = require('crypto');
 const lib = require('./lib.cjs');
 const git = require('./git.cjs');
 const agents = require('./agents.cjs');
+const scan = require('./scan.cjs');
 
 const { EXIT } = lib;
 const MSG = {
   oldFormat: '이 요청문에는 실행기용 판정 줄이 없습니다',
   reinstallCodex: 'Codex 다시 설치',
+  done: '완료. Claude에게 "검수 결과 확인"이라고 말해 주세요.',
 };
 const PRECHECK_TIMEOUT_MS = 60e3;
 
@@ -226,16 +228,230 @@ function cleanupTemp(deps, state) {
   return true;
 }
 
+// ---- 게시 (설계 5.3-6, 5.3-7) ----
+const scanOptsFor = (config, homedir) => ({
+  forbiddenTerms: config.forbiddenTerms, forbiddenHosts: config.forbiddenHosts, forbiddenLinkHosts: config.forbiddenLinkHosts,
+  allowedValues: config.allowedValues, publicHosts: config.publicHosts, homedir,
+});
+const recordPath = (deps, runId) => path.join(deps.dataRoot, 'review-runs', `${runId}.json`);
+const folderOf = (base) => `reviews/${base}`;
+const messageFor = (folder) => `review: ${folder.replace(/^reviews\//, '')}`;
+
+function writeRunRecord(deps, runId, runJsonText, allSha256, exit, publish) {
+  fs.mkdirSync(path.join(deps.dataRoot, 'review-runs'), { recursive: true });
+  fs.writeFileSync(recordPath(deps, runId), lib.buildRunRecord(runJsonText, { allSha256, exit: { code: exit, original: exit }, publish }));
+}
+
+// 답 바이트에서 run.json과 전체 해시를 만든다(설계 5.3-6-4의 해시 순서).
+function assembleFiles(state, answers) {
+  const answerSha256 = {};
+  const files = [];
+  for (const kind of lib.AGENTS) {
+    if (!answers[kind]) continue;
+    const name = `${kind}.md`;
+    const bytes = Buffer.from(answers[kind], 'utf8');
+    answerSha256[name] = lib.sha256(bytes);
+    files.push({ name, bytes });
+  }
+  const names = files.length ? [...files.map((f) => f.name), 'run.json'].sort() : [];
+  const runJsonText = lib.buildRunJson({
+    runId: state.runId, rerunOf: state.rerunOf, commit: state.commit, workBranch: state.workBranch,
+    requestPath: state.requestPath, requestSha256: state.requestSha256, startedAt: state.startedAt, finishedAt: state.finishedAt,
+    runnerVersion: lib.RUNNER_VERSION, agents: state.agents, files: names, answerSha256,
+  });
+  files.push({ name: 'run.json', bytes: Buffer.from(runJsonText, 'utf8') });
+  files.sort((a, b) => (a.name < b.name ? -1 : 1));
+  const allSha256 = {};
+  for (const f of files) allSha256[f.name] = lib.sha256(f.bytes);
+  return { files, allSha256, runJsonText, names };
+}
+
+const normalizeText = (t) => String(t).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+
+async function preparePublish(deps, state) {
+  const answers = {};
+  for (const kind of lib.AGENTS) {
+    const a = state.agents[kind];
+    if (a.state === 'ok') answers[kind] = scan.replaceUserFolders(normalizeText(a.answer), deps.homedir);
+  }
+  const asm = assembleFiles(state, answers);
+  const folderBase = lib.folderBaseName(new Date(state.finishedAt), state.commit, state.requestPath);
+  return { ...asm, folderBase };
+}
+
+function writePublishFiles(dir, files) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of files) fs.writeFileSync(path.join(dir, f.name), f.bytes);
+}
+
+function scanPublish(pc) {
+  const folder = folderOf(pc.folderBase);
+  const texts = pc.files.map((f) => ({ name: f.name, text: f.bytes.toString('utf8') }));
+  texts.push({ name: '<folder>', text: folder }, { name: '<message>', text: messageFor(folder) });
+  return scan.scanFiles(texts, pc.scanOpts);
+}
+
+function keepPending(deps, runId, files) {
+  const dir = path.join(deps.dataRoot, 'review-pending', runId);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const allowed = new Set(['codex.md', 'gemini.md', 'run.json']);
+  for (const f of files) if (allowed.has(f.name)) fs.writeFileSync(path.join(dir, f.name), f.bytes);
+}
+
+function toPublishContext(state, prepared, url) {
+  return {
+    runId: state.runId, files: prepared.files, allSha256: prepared.allSha256, folderBase: prepared.folderBase,
+    url, displayTarget: lib.displayRemote(url), scanOpts: scanOptsFor(state.config, state.homedir), ctx: state.ctx, tempDir: state.tempDir,
+    runJsonText: prepared.runJsonText, config: state.config, state,
+  };
+}
+
+function writePreview(deps, pc) {
+  const dir = path.join(deps.tempRoot, `${pc.runId}-preview`);
+  fs.mkdirSync(dir, { recursive: true });
+  const parts = [`실행 ID: ${pc.runId}`, `폴더: ${folderOf(pc.folderBase)}`, `게시 대상: ${pc.displayTarget}`, ''];
+  for (const f of pc.files) parts.push(`===== ${f.name} =====`, f.bytes.toString('utf8'), '');
+  const previewPath = path.join(dir, 'preview.txt');
+  fs.writeFileSync(previewPath, parts.join('\n'));
+  return { dir, previewPath };
+}
+
+function removePreview(deps, dir) {
+  try { deps.removeDir(dir); } catch { deps.out('미리보기 폴더를 지우지 못했습니다. 다음 실행 때 다시 정리합니다.'); }
+}
+
+function printFindings(deps, findings) {
+  deps.out('공개 금지 값이 있어 게시하지 않습니다:');
+  for (const f of findings) deps.out(`  ${f.name} ${f.line}번째 줄: ${f.kind}`);
+}
+
+function readBack(dir, files) {
+  return files.map((f) => {
+    let bytes;
+    try { bytes = fs.readFileSync(path.join(dir, f.name)); } catch { bytes = Buffer.alloc(0); }
+    return { name: f.name, bytes };
+  });
+}
+
+// 검사와 확인. 게시는 하지 않는다. mode 'run'은 확인 중 바뀐 내용을 다시 만들어 검사·확인하고, 'republish'는 멈춘다.
+async function confirmPrepared(deps, pc, mode) {
+  const filesDir = path.join(pc.tempDir, 'publish-files');
+  for (let round = 1; ; round++) {
+    writePublishFiles(filesDir, pc.files);
+    if (mode === 'run') writeRunRecord(deps, pc.runId, pc.runJsonText, pc.allSha256, EXIT.ABORTED, { state: 'pending', folder: null, reason: null });
+    const findings = scanPublish(pc);
+    if (findings.length) {
+      printFindings(deps, findings);
+      keepPending(deps, pc.runId, pc.files);
+      return { ok: false, exit: EXIT.BLOCKED, publish: { state: 'blocked', folder: null, reason: 'blocked' }, pc };
+    }
+    if (!pc.config.confirmBeforePublish) return { ok: true, pc };
+    const pv = writePreview(deps, pc);
+    let answer;
+    try {
+      answer = await deps.confirm({ previewPath: pv.previewPath, runId: pc.runId, folder: folderOf(pc.folderBase), displayTarget: pc.displayTarget });
+    } finally { removePreview(deps, pv.dir); }
+    const now = readBack(filesDir, pc.files);
+    const changed = now.some((f) => lib.sha256(f.bytes) !== pc.allSha256[f.name]);
+    if (answer !== 'yes') {
+      keepPending(deps, pc.runId, pc.files);
+      return { ok: false, exit: EXIT.CANCELLED, publish: { state: 'cancelled', folder: null, reason: 'cancelled' }, pc };
+    }
+    if (!changed) return { ok: true, pc };
+    if (mode !== 'run') {
+      deps.out('확인하는 동안 게시 파일이 바뀌어 멈춥니다.');
+      return { ok: false, exit: EXIT.ABORTED, publish: { state: 'not_published', folder: null, reason: 'changed' }, pc, keepRecord: true };
+    }
+    if (round >= 3) {
+      deps.out('확인하는 동안 게시 파일이 계속 바뀌어 멈춥니다.');
+      return { ok: false, exit: EXIT.ABORTED, publish: { state: 'not_published', folder: null, reason: 'changed' }, pc };
+    }
+    deps.out('확인하는 동안 게시 파일이 바뀌었습니다. 다시 검사합니다.');
+    const answers = {};
+    for (const f of now) if (f.name !== 'run.json') answers[f.name.replace(/\.md$/, '')] = normalizeText(f.bytes.toString('utf8'));
+    const asm = assembleFiles(pc.state, answers);
+    Object.assign(pc, { files: asm.files, allSha256: asm.allSha256, runJsonText: asm.runJsonText });
+  }
+}
+
+// git.publish 결과 → 게시 상태, 종료 코드, 보관(계획의 공통 표)
+function mapPublish(res, okExit) {
+  const r = res.reason;
+  if (res.state === 'published') return { state: 'published', exit: r === 'aborted' ? EXIT.INTERRUPTED : okExit, keep: false };
+  if (res.state === 'push_denied') return { state: 'push_denied', exit: EXIT.PUSH_FAILED, keep: true };
+  if (res.state === 'unknown') return { state: 'unknown', exit: r === 'aborted' ? EXIT.INTERRUPTED : EXIT.PUSH_FAILED, keep: true, checkFirst: true };
+  if (r === 'blocked') return { state: 'blocked', exit: EXIT.BLOCKED, keep: true };
+  if (r === 'cancelled') return { state: 'cancelled', exit: EXIT.CANCELLED, keep: true };
+  if (r === 'integrity' || r === 'author') return { state: 'not_published', exit: EXIT.ABORTED, keep: false };
+  if (r === 'aborted') return { state: 'not_published', exit: EXIT.INTERRUPTED, keep: true };
+  return { state: 'not_published', exit: EXIT.PUSH_FAILED, keep: true };
+}
+
+async function publishPrepared(deps, pc, okExit) {
+  const res = await git.publish(pc.ctx, {
+    url: pc.url, runId: pc.runId, files: pc.files, expectedSha256: pc.allSha256, folderBase: pc.folderBase,
+    commitMessageFor: messageFor, scanOpts: pc.scanOpts, workDir: path.join(pc.tempDir, 'publish'),
+    onFolderChanged: async (from, to) => {
+      if (!pc.config.confirmBeforePublish) return true;
+      const pv = writePreview(deps, { ...pc, folderBase: to.replace(/^reviews\//, '') });
+      try {
+        return (await deps.confirm({ previewPath: pv.previewPath, runId: pc.runId, folder: to, displayTarget: pc.displayTarget })) === 'yes';
+      } finally { removePreview(deps, pv.dir); }
+    },
+  });
+  const m = mapPublish(res, okExit);
+  if (res.findings) printFindings(deps, res.findings);
+  if (m.keep) keepPending(deps, pc.runId, pc.files);
+  return { publish: { state: m.state, folder: m.state === 'published' ? res.folder : null, reason: res.reason }, exit: m.exit, checkFirst: !!m.checkFirst, kept: m.keep };
+}
+
+function printPublishOutcome(deps, runId, out) {
+  if (out.publish.state === 'published') {
+    deps.out(`게시 폴더: ${out.publish.folder}`);
+    deps.out(MSG.done);
+    return;
+  }
+  if (out.publish.state === 'push_denied') deps.out('결과 브랜치에 올릴 권한이 없습니다.');
+  else deps.out(`게시하지 못했습니다: ${out.publish.state}${out.publish.reason ? ` (${out.publish.reason})` : ''}`);
+  if (out.checkFirst) deps.out(`올라갔는지 알 수 없습니다. 결과 브랜치를 확인한 뒤, 없으면 review.ps1 -Publish ${runId}`);
+  else if (out.kept) deps.out(`보관했습니다. 다시 올리려면 review.ps1 -Publish ${runId}`);
+}
+
 async function runMode(deps, args) {
   const state = await prepareRun(deps, args);
   if (state.exit !== undefined) return state.exit;
+  state.homedir = deps.homedir;
   deps.onSignal(() => state.controller.abort());
   await runAndJudge(deps, state);
   for (const h of state.handles) h.raw = await h.done;
   for (const kind of lib.AGENTS) deps.out(agentLine(kind, state.agents[kind]));
-  const exit = allRequestedOk(state, args) ? EXIT.OK : EXIT.AI_FAILED;
+  const okExit = allRequestedOk(state, args) ? EXIT.OK : EXIT.AI_FAILED;
+  if (deps.stopAfter === 'judge') { cleanupTemp(deps, state); return okExit; }
+
+  const prepared = await preparePublish(deps, state);
+  if (!prepared.names.length) {
+    writeRunRecord(deps, state.runId, prepared.runJsonText, prepared.allSha256, okExit, { state: 'not_published', folder: null, reason: 'no_ok_agent' });
+    deps.out('성공한 AI가 없어 게시하지 않습니다.');
+    cleanupTemp(deps, state);
+    return okExit;
+  }
+  let url;
+  try { url = deps.publishUrl ?? await git.remoteUrl(state.ctx, deps.repo); } catch {
+    deps.out('작업 저장소의 origin 주소를 읽지 못했습니다');
+    cleanupTemp(deps, state);
+    return EXIT.ABORTED;
+  }
+  const pc = toPublishContext(state, prepared, url);
+  const conf = await confirmPrepared(deps, pc, 'run');
+  let out;
+  if (!conf.ok) out = { publish: conf.publish, exit: conf.exit, kept: conf.exit === EXIT.BLOCKED || conf.exit === EXIT.CANCELLED };
+  else out = await publishPrepared(deps, pc, okExit);
+  writeRunRecord(deps, state.runId, pc.runJsonText, pc.allSha256, out.exit, out.publish);
+  printPublishOutcome(deps, state.runId, out);
   cleanupTemp(deps, state);
-  return exit;
+  return out.exit;
 }
 
 async function main(argv, overrides) {
@@ -247,6 +463,6 @@ async function main(argv, overrides) {
   return EXIT.ABORTED;
 }
 
-module.exports = { main, prepareRun, runAndJudge, buildPrompt, defaultDeps, MSG };
+module.exports = { main, prepareRun, runAndJudge, buildPrompt, defaultDeps, MSG, preparePublish, toPublishContext, confirmPrepared, publishPrepared, keepPending, mapPublish };
 
 if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c));
