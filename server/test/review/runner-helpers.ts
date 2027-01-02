@@ -128,3 +128,22 @@ export function assertNothingPublished(d: TestDeps, headBefore: string | null) {
   expect(remoteHead(d)).toBe(headBefore);
   expect(pushCalls.filter((a) => !a.includes('--dry-run'))).toEqual([]);
 }
+
+// 같은 저장소·dataRoot·tempRoot를 쓰는 두 번째 실행. 화면 기록과 FAKE_LOG는 새로 만든다.
+export function reuseDeps(d: TestDeps, o: { ids?: string[], fake?: Partial<Record<Kind, string>>, [k: string]: unknown } = {}) {
+  const lines: string[] = [];
+  const fakeLog = join(d.base, `fake-${Math.random().toString(36).slice(2)}.log`);
+  writeFileSync(fakeLog, '');
+  const ids = [...(o.ids ?? [RUN_IDS[1]])];
+  const next = {
+    ...d, lines, fakeLog, env: { ...d.env, FAKE_LOG: fakeLog },
+    out: (line: string) => { lines.push(line); },
+    uuid: () => ids.shift() ?? RUN_IDS[2],
+    runAgent: (kind: Kind, p: { env: Record<string, string> }) => agents.runAgent(kind, { ...p, env: { ...p.env, FAKE_MODE: o.fake?.[kind] ?? 'ok' } }),
+    spawned(kind: Kind, phase = 'review') {
+      return readFileSync(fakeLog, 'utf8').split('\n').filter((l) => l === `${kind} ${phase}`).length;
+    },
+  };
+  for (const [k, v] of Object.entries(o)) if (k !== 'ids' && k !== 'fake') (next as Record<string, unknown>)[k] = v;
+  return next;
+}

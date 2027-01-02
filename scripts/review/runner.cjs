@@ -13,6 +13,7 @@ const { EXIT } = lib;
 const MSG = {
   oldFormat: '이 요청문에는 실행기용 판정 줄이 없습니다',
   reinstallCodex: 'Codex 다시 설치',
+  olderCommit: '이전 커밋 기준으로 다시 검수합니다',
   done: '완료. Claude에게 "검수 결과 확인"이라고 말해 주세요.',
 };
 const PRECHECK_TIMEOUT_MS = 60e3;
@@ -133,23 +134,36 @@ async function prepareRun(deps, args) {
   const controller = new AbortController();
   const ctx = makeGitContext(tempDir, deps.env, controller.signal);
   const state = {
-    runId, rerunOf: args.rerunOf ?? null, startedAt, finishedAt: null, workBranch: config.workBranch, config,
+    runId, rerunOf: args.rerunOf ?? null, startedAt, finishedAt: null, workBranch: args.fixed ? args.fixed.workBranch : config.workBranch, config,
     commit: null, requestPath: args.request, requestSha256: null, allowed: [],
     agents: { codex: emptyAgent('not_requested'), gemini: emptyAgent('not_requested') },
     tempDir, ctx, controller, handles: [],
   };
   const abortEarly = (msg) => { deps.out(msg); deps.removeDir(tempDir); return { exit: EXIT.ABORTED }; };
-  if (!(await git.checkBranchName(ctx, config.workBranch))) return abortEarly('설정의 workBranch 이름이 올바르지 않습니다');
+  if (!(await git.checkBranchName(ctx, state.workBranch))) return abortEarly('작업 브랜치 이름이 올바르지 않습니다');
 
-  // 2. 기준 커밋과 요청문
-  try { state.commit = await git.resolveBaseCommit(ctx, deps.repo, config.workBranch); } catch { return abortEarly('작업 브랜치의 기준 커밋을 정하지 못했습니다'); }
+  // 2. 기준 커밋과 요청문. -Rerun은 기록의 커밋과 요청문 해시를 그대로 쓴다.
+  if (args.fixed) {
+    let reachable;
+    try { reachable = await git.isReachable(ctx, deps.repo, state.workBranch, args.fixed.commit); } catch { return abortEarly('작업 브랜치를 받아 오지 못했습니다'); }
+    if (!reachable) return abortEarly('이전 실행의 커밋이 작업 브랜치에 없습니다. 새로 실행해 주세요');
+    state.commit = args.fixed.commit;
+  } else {
+    try { state.commit = await git.resolveBaseCommit(ctx, deps.repo, state.workBranch); } catch { return abortEarly('작업 브랜치의 기준 커밋을 정하지 못했습니다'); }
+  }
   const req = await git.readRequest(ctx, deps.repo, state.commit, state.requestPath);
   if (!req.ok) return abortEarly(`요청문을 읽지 못했습니다: ${req.reason}`);
   state.requestBytes = req.bytes;
   state.requestSha256 = lib.sha256(req.bytes);
+  if (args.fixed && state.requestSha256 !== args.fixed.requestSha256) return abortEarly('요청문 내용이 이전 실행과 다릅니다. 새로 실행해 주세요');
   const allowed = lib.extractAllowedVerdicts(req.bytes.toString('utf8'));
   if (!allowed) return abortEarly(MSG.oldFormat);
   state.allowed = allowed;
+  if (args.fixed) {
+    let tip = null;
+    try { tip = await git.resolveBaseCommit(ctx, deps.repo, state.workBranch); } catch { tip = null; }
+    if (tip !== state.commit) deps.out(MSG.olderCommit);
+  }
 
   // 4. 요청한 AI의 실행 준비
   const env = agents.childEnv(deps.env);
@@ -171,7 +185,7 @@ async function prepareRun(deps, args) {
   for (const kind of Object.keys(ready)) {
     const copy = path.join(tempDir, kind);
     try {
-      await git.makeReviewCopy(ctx, deps.repo, config.workBranch, state.commit, copy, state.requestPath, req.bytes);
+      await git.makeReviewCopy(ctx, deps.repo, state.workBranch, state.commit, copy, state.requestPath, req.bytes);
     } catch (e) {
       return abortEarly(`검수용 사본을 만들지 못했습니다: ${String(e && e.message).replace(/^copy_failed: /, '')}`);
     }
@@ -454,11 +468,117 @@ async function runMode(deps, args) {
   return out.exit;
 }
 
+function readRecord(deps, runId) {
+  try {
+    const st = fs.lstatSync(recordPath(deps, runId));
+    if (!st.isFile()) return null;
+    return lib.parseRunRecord(fs.readFileSync(recordPath(deps, runId), 'utf8'));
+  } catch { return null; }
+}
+
+function updateRecordOutcome(deps, runId, rec, exit, publish) {
+  const runJsonText = `${JSON.stringify(rec.runJson, null, 2)}\n`;
+  fs.writeFileSync(recordPath(deps, runId), lib.buildRunRecord(runJsonText, { allSha256: rec.allSha256, exit: { code: exit, original: exit }, publish }));
+}
+
+async function rerunMode(deps, args) {
+  const rec = readRecord(deps, args.runId);
+  if (!rec) { deps.out('이전 실행 기록이 없거나 형식이 틀립니다'); return EXIT.ABORTED; }
+  const r = rec.runJson;
+  if (!lib.normalizeRequestPath(r.requestPath) || !/^[0-9a-f]{40}$/.test(r.commit) || typeof r.workBranch !== 'string') {
+    deps.out('이전 실행 기록이 없거나 형식이 틀립니다');
+    return EXIT.ABORTED;
+  }
+  return runMode(deps, {
+    mode: 'run', only: args.only, request: r.requestPath, rerunOf: args.runId,
+    fixed: { commit: r.commit, requestSha256: r.requestSha256, workBranch: r.workBranch },
+  });
+}
+
+const PENDING_FILES = ['codex.md', 'gemini.md', 'run.json'];
+
+// -Publish 1–5단계: 보관 폴더와 실행 기록을 확인하고 파일을 읽는다.
+function loadPending(deps, runId) {
+  const root = path.join(deps.dataRoot, 'review-pending');
+  const dir = path.join(root, runId);
+  const fail = (why) => ({ ok: false, why });
+  let st;
+  try { st = fs.lstatSync(dir); } catch { return fail('보관 폴더가 없습니다'); }
+  if (st.isSymbolicLink() || !st.isDirectory() || path.dirname(dir) !== root) return fail('보관 폴더가 일반 폴더가 아닙니다');
+  const files = [];
+  for (const name of fs.readdirSync(dir).sort()) {
+    const fst = fs.lstatSync(path.join(dir, name));
+    if (!PENDING_FILES.includes(name) || fst.isSymbolicLink() || !fst.isFile()) return fail('보관 폴더에 허용하지 않는 항목이 있습니다');
+    files.push({ name, bytes: fs.readFileSync(path.join(dir, name)) });
+  }
+  const runFile = files.find((f) => f.name === 'run.json');
+  if (!runFile) return fail('run.json이 없습니다');
+  let rj;
+  try { rj = JSON.parse(runFile.bytes.toString('utf8')); } catch { return fail('run.json을 읽지 못했습니다'); }
+  if (!rj || rj.runId !== runId) return fail('run.json의 실행 ID가 다릅니다');
+  const rec = readRecord(deps, runId);
+  if (!rec) return fail('실행 기록이 없거나 형식이 틀립니다');
+  const o = rec.runJson;
+  const names = files.map((f) => f.name);
+  const same = o.commit === rj.commit && o.requestSha256 === rj.requestSha256
+    && lib.AGENTS.every((k) => rj.agents && rj.agents[k] && o.agents[k].state === rj.agents[k].state)
+    && JSON.stringify(o.files) === JSON.stringify(rj.files) && JSON.stringify(o.files) === JSON.stringify(names)
+    && JSON.stringify(Object.keys(rec.allSha256).sort()) === JSON.stringify(names)
+    && files.every((f) => lib.sha256(f.bytes) === rec.allSha256[f.name]);
+  if (!same) return fail('보관 파일이 실행 기록과 다릅니다');
+  return { ok: true, dir, files, rec };
+}
+
+async function publishMode(deps, args) {
+  const runId = args.runId;
+  const cfg = loadConfig(deps);
+  if (!cfg.ok) { deps.out(`설정 파일 오류: ${cfg.reason}`); return EXIT.ABORTED; }
+  const p = loadPending(deps, runId);
+  if (!p.ok) { deps.out(`다시 게시할 수 없습니다: ${p.why}`); return EXIT.ABORTED; }
+  const tempId = deps.uuid();
+  const tempDir = path.join(deps.tempRoot, tempId);
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(tempDir, 'run.lock'), `${JSON.stringify({ runId: tempId, pid: process.pid, startedAt: deps.now().toISOString() })}\n`);
+  const controller = new AbortController();
+  const ctx = makeGitContext(tempDir, deps.env, controller.signal);
+  deps.onSignal(() => controller.abort());
+  const finish = (exit) => { deps.removeDir(tempDir); return exit; };
+  let url;
+  try { url = deps.publishUrl ?? await git.remoteUrl(ctx, deps.repo); } catch { deps.out('작업 저장소의 origin 주소를 읽지 못했습니다'); return finish(EXIT.ABORTED); }
+  const o = p.rec.runJson;
+  const pc = {
+    runId, files: p.files, allSha256: { ...p.rec.allSha256 },
+    folderBase: lib.folderBaseName(new Date(o.finishedAt), o.commit, o.requestPath),
+    url, displayTarget: lib.displayRemote(url), scanOpts: scanOptsFor(cfg.config, deps.homedir), ctx, tempDir,
+    runJsonText: `${JSON.stringify(o, null, 2)}\n`, config: cfg.config, state: null,
+  };
+  const conf = await confirmPrepared(deps, pc, 'republish');
+  if (!conf.ok) return finish(conf.exit);
+  const check = await git.checkPublished(ctx, url, runId, pc.allSha256, path.join(tempDir, 'check'));
+  if (check === 'published') {
+    deps.out('이미 같은 내용으로 게시되어 있습니다. 보관 폴더를 지웁니다.');
+    deps.removeDir(p.dir);
+    updateRecordOutcome(deps, runId, p.rec, EXIT.OK, { state: 'published', folder: null, reason: 'already' });
+    return finish(EXIT.OK);
+  }
+  if (check === 'content_mismatch') { deps.out('같은 실행 ID가 다른 내용으로 이미 게시되어 있습니다. 게시하지 않습니다.'); return finish(EXIT.ABORTED); }
+  if (check === 'unknown') { deps.out('결과 브랜치를 확인하지 못했습니다. 연결을 확인한 뒤 다시 실행해 주세요.'); return finish(EXIT.PUSH_FAILED); }
+  const out = await publishPrepared(deps, pc, EXIT.OK);
+  if (out.publish.state === 'published') {
+    deps.removeDir(p.dir);
+    updateRecordOutcome(deps, runId, p.rec, out.exit, out.publish);
+  }
+  printPublishOutcome(deps, runId, out);
+  return finish(out.exit);
+}
+
 async function main(argv, overrides) {
   const deps = { ...defaultDeps(), ...(overrides || {}) };
   const args = lib.parseArgs(argv);
   if (args.error) { deps.out(args.error); return EXIT.ABORTED; }
   if (args.mode === 'run') return runMode(deps, args);
+  if (args.mode === 'rerun') return rerunMode(deps, args);
+  if (args.mode === 'publish') return publishMode(deps, args);
   deps.out('이 모드는 아직 지원하지 않습니다');
   return EXIT.ABORTED;
 }
