@@ -185,7 +185,8 @@ function validateConfig(obj) {
   for (const k of ['forbiddenHosts', 'forbiddenLinkHosts', 'allowedValues', 'publicHosts']) {
     if (obj[k] === undefined) continue;
     if (!isStrList(obj[k])) return { ok: false, reason: k };
-    c[k] = obj[k].map((s) => s.trim()).filter(Boolean);
+    if (obj[k].some((s) => !s.trim())) return { ok: false, reason: `${k}_blank_item` };
+    c[k] = obj[k].map((s) => s.trim());
   }
   for (const k of ['confirmBeforePublish', 'useIgnoreUserConfig']) {
     if (obj[k] === undefined) continue;
@@ -233,14 +234,20 @@ function buildRunRecord(runJsonText, extra) {
   return `${JSON.stringify(rec, null, 2)}\n`;
 }
 
+const AGENT_STATES = ['ok', 'not_requested', 'cli_missing', 'cli_unsupported', 'auth_unverified', 'auth_expired', 'quota', 'timeout', 'invalid_output', 'failed'];
+
 function parseRunRecord(text) {
   let d;
   try { d = JSON.parse(text); } catch { return null; }
   if (!isObj(d) || !isObj(d.runJson) || !isObj(d.allSha256) || !isObj(d.exit) || !isObj(d.publish)) return null;
   const r = d.runJson;
-  if (!isUuid(r.runId) || typeof r.commit !== 'string' || typeof r.requestPath !== 'string' || typeof r.requestSha256 !== 'string') return null;
-  if (!isObj(r.agents) || !isObj(r.agents.codex) || !isObj(r.agents.gemini) || !isStrList(r.files)) return null;
-  if (!Object.values(d.allSha256).every((v) => typeof v === 'string')) return null;
+  if (!isUuid(r.runId) || !/^[0-9a-f]{40}$/.test(String(r.commit)) || !/^[0-9a-f]{64}$/.test(String(r.requestSha256))) return null;
+  if (typeof r.requestPath !== 'string' || normalizeRequestPath(r.requestPath) !== r.requestPath) return null;
+  if (typeof r.finishedAt !== 'string' || !Number.isFinite(Date.parse(r.finishedAt))) return null;
+  if (!isObj(r.agents) || !AGENTS.every((k) => isObj(r.agents[k]) && AGENT_STATES.includes(r.agents[k].state)) || !isStrList(r.files)) return null;
+  const states = Object.fromEntries(AGENTS.map((k) => [k, r.agents[k].state]));
+  if (JSON.stringify(r.files) !== JSON.stringify(publishFileList(states))) return null;
+  if (!Object.values(d.allSha256).every((v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))) return null;
   if (typeof d.exit.code !== 'number' || typeof d.exit.original !== 'number' || typeof d.publish.state !== 'string') return null;
   return d;
 }
@@ -254,11 +261,11 @@ function displayRemote(url) {
     return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
   };
   const scp = /^[^@\s/]+@[^:/\s]+:(.+)$/.exec(s);
-  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return ownerRepo(scp[1]) || '<원격 저장소>';
+  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return /@github\.com:/i.test(s) && ownerRepo(scp[1]) ? ownerRepo(scp[1]) : '<원격 저장소>';
   let u;
   try { u = new URL(s); } catch { return '<원격 저장소>'; }
   if (u.hostname.toLowerCase() === 'github.com') return ownerRepo(u.pathname) || '<원격 저장소>';
-  return `${u.protocol}//${u.host}${u.pathname}`;
+  return '<원격 저장소>';
 }
 
 module.exports = {

@@ -50,6 +50,7 @@ async function main(kind) {
   const env = process.env;
   const phase = phaseOf(kind, args);
   if (env.FAKE_LOG) fs.appendFileSync(env.FAKE_LOG, `${kind} ${phase}\n`);
+  if ((phase === 'help' || phase === 'exec-help') && kind === 'codex' && env.FAKE_NO_PLATFORM_HELP === '1') { process.stderr.write('Missing optional dependency @openai/codex-win32-x64\n'); return 1; }
   if (phase === 'help') { process.stdout.write(env.FAKE_HELP || HELP[kind]); return 0; }
   if (phase === 'exec-help') { process.stdout.write(env.FAKE_HELP_EXEC || HELP['codex-exec']); return 0; }
   if (phase === 'version') {

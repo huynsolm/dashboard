@@ -6,9 +6,11 @@ const USER_FOLDER = '<사용자폴더>';
 const NAME = String.raw`[^\\/\s"'<>|:*?]+`;
 const SEP = String.raw`(?:\\\\|\\|/)`;
 // 드라이브 형태(\, /, \\)와 /c/Users, /mnt/c/Users 형태
+// 이름에 공백이 있으면 다음 경로 구분자(또는 줄 끝)까지를 이름으로 본다. 넓게 잡는 쪽이 안전하다.
+const SPACED = String.raw`${NAME}(?: +${NAME})*(?=${SEP}|[\r\n]|$)|${NAME}`;
 const GENERIC_USER_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9])[A-Za-z]:${SEP}Users${SEP}${NAME}|(?<![A-Za-z0-9_/])(?:/mnt)?/[A-Za-z]/Users/${NAME}`,
-  'gi',
+  String.raw`(?<![A-Za-z0-9])[A-Za-z]:${SEP}Users${SEP}(?:${SPACED})|(?<![A-Za-z0-9_/])(?:/mnt)?/[A-Za-z]/Users/(?:${SPACED})`,
+  'gim',
 );
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -70,7 +72,7 @@ function isAllowedHost(rawHost, publicHosts = []) {
 }
 
 // ---- 줄 검사 ----
-const SHARE_LINK_RE = /(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)*(?:docs\.google\.com|drive\.google\.com|notion\.so|notion\.site)\//gi;
+const SHARE_LINK_RE = /(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)*(?:docs\.google\.com|drive\.google\.com|notion\.so|notion\.site)(?![A-Za-z0-9-]|\.[A-Za-z0-9])/gi;
 const SHARE_HOSTS = ['docs.google.com', 'drive.google.com', 'notion.so', 'notion.site'];
 const V4_RE = /(?<![\w.])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![\w]|\.\d)/g;
 const V6_RE = /(?<![0-9A-Za-z_:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z_:])/g;
@@ -78,9 +80,9 @@ const URL_RE = /(?<![A-Za-z0-9+.-])(?:https?|ssh|wss?):\/\/([^\s/?#<>"'`]+)/gi;
 const URL_CRED_RE = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]*@/g;
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g;
 const TOKEN_RE = /(?<![A-Za-z0-9_-])(?:github_pat_|biny_|ghp_|gho_|ghu_|ghs_|ghr_|sk-|AIza|xoxb-|xoxp-|xoxa-)[A-Za-z0-9_-]{16,}/g;
-const TELEGRAM_RE = /(?<![A-Za-z0-9_-])\d{8,12}:[A-Za-z0-9_-]{35,}(?![A-Za-z0-9_-])/g;
-const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
-const AUTH_RE = /(?:\bAuthorization\s*:\s*(?:(?:Bearer|Basic|Token)\s+)?|\bBearer\s+)([^\s,;]*)/gi;
+const TELEGRAM_RE = /(?:(?<![A-Za-z0-9_-])|(?<=\/bot))\d{8,12}:[A-Za-z0-9_-]{35,}(?![A-Za-z0-9_-])/g;
+const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
+const AUTH_RE = /(?:\bAuthorization["']?\s*:\s*["']?(?:(?:Bearer|Basic|Token)\s+)?|\bBearer\s+)([^\s,;"']*)/gi;
 const SID_RE = /\bbiny_sid=[A-Za-z0-9_-]{16,}/g;
 const PRIVATE_KEY_RE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g;
 

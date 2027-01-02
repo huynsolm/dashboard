@@ -36,7 +36,7 @@ test.each([
 test.each([
   `123456789:${'a'.repeat(34)}`,                       // 35자 미만
   `x123456789:${'a'.repeat(35)}`,                      // 앞 경계가 허용 문자
-  `eyJ${'a'.repeat(9)}.${'b'.repeat(10)}.${'c'.repeat(10)}`, // 첫 구간 10자 미만
+  `eyJ${'a'.repeat(6)}.${'b'.repeat(10)}.${'c'.repeat(10)}`, // 첫 구간(eyJ 포함) 10자 미만
   'http://[::1]:3000/x', 'http://[2001:db8::1]/x',
   `sk-${'A'.repeat(15)}`,
 ])('does not block: %s', (text) => expect(kinds(text)).toEqual([]));

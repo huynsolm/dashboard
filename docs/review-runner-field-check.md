@@ -18,4 +18,6 @@
   - 사용자 작업 폴더의 `git status`, `git stash list`, `git branch`가 전후로 같은지
   - 임시 폴더(`%TEMP%\biny-review\`)가 지워졌는지
 - [ ] **6. Ctrl+C:** 중간에 끊은 뒤 작업 관리자에 `codex`·`gemini` 관련 `node.exe`가 남지 않는지, 게시 상태 안내가 나오는지 봅니다. 남으면 Job Object 도입 작업을 따로 만듭니다.
+- [ ] **6-1. 확인 중 Ctrl+C:** 게시 확인(`게시할까요?`)에서 Ctrl+C를 눌렀을 때, Enter 없이 바로 끝나고 종료 코드가 130인지, 결과가 `review-pending`에 남는지 PowerShell 5.1과 7에서 각각 봅니다(`$LASTEXITCODE`).
+- [ ] **6-2. push 중 Ctrl+C:** Windows 콘솔의 Ctrl+C는 git에도 바로 전달됩니다. push 도중 끊었을 때 게시 상태 안내(`published`/`not_published`/`unknown`)가 실제 결과 브랜치와 맞는지 봅니다.
 - [ ] **7. Claude 확인:** Claude가 `review-results`를 받아 읽을 수 있는지 봅니다.

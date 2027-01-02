@@ -15,7 +15,7 @@ PC에서 명령 한 줄로 Codex CLI와 Gemini CLI에 검수를 맡기고, 결�
    - `forbiddenTerms`: 필수. 비어 있으면 실행하지 않습니다.
    - `forbiddenHosts`, `forbiddenLinkHosts`: 내부 주소, 공유 문서 주소
    - `allowedValues`: 오탐을 허용할 값(정확히 같은 문자열만)
-   - `publicHosts`: 답에 나와도 되는 공개 주소
+   - `publicHosts`: 답에 나와도 되는 공개 주소. 여기 없는 주소(예: 문서 사이트)가 답에 나오면 게시하지 않습니다. 자주 인용되는 공개 문서 주소는 미리 넣어 두세요.
    - `confirmBeforePublish`: 게시 전에 미리보기를 보여 주고 `y`를 받을지(기본 `true`)
    - `useIgnoreUserConfig`: Codex에 `--ignore-user-config`를 붙일지. 현장에서 로그인이 유지되는 것을 확인한 뒤에만 켭니다.
 5. 저장소 폴더에서 `.\scripts\review\review.ps1 -SelfTest`와 `.\scripts\review\review.ps1 -Check`를 돌려 둘 다 통과하는지 봅니다.
@@ -74,6 +74,8 @@ push 도중 응답이 끊겨 올라갔는지 알 수 없는 상태입니다. 자
 - 그래서 AI가 PC의 다른 파일을 **읽는 것**은 막지 못합니다. 그런 내용이 답에 섞이면 게시 전 검사와 게시 전 확인으로 막습니다.
 - 읽기 전용 모드가 뚫렸을 때의 쓰기도 막지 못합니다. 사본에 원격이 없는 것은 실수를 줄일 뿐이고, 주소를 직접 적은 git 작업, 사용자 전역 git 설정, 전역 훅까지 막지는 못합니다.
 - CLI 래퍼가 먼저 끝나면 그 아래 자식 프로세스가 남을 수 있습니다. 실행기는 트리 종료(`taskkill /T /F`)만 씁니다. 현장 확인에서 Ctrl+C 뒤 `node.exe`가 남는 것이 보이면 Job Object 도입을 따로 진행합니다.
+- Windows 콘솔에서 Ctrl+C는 git 같은 자식 프로세스에도 바로 전달됩니다. push 도중 끊으면 push가 끝까지 가지 못할 수 있고, 그때 게시 상태는 다시 확인한 결과로 알려 줍니다.
+- 게시 확인 중에 임시 폴더(`publish-files`)의 답을 고치면, 바뀐 답도 판정 줄 규칙과 공개 금지 값 검사를 다시 거칩니다. 규칙에 맞지 않으면 게시하지 않고 멈춥니다.
 - PC 에이전트 훅이 있으면 검수 중인 Codex 실행이 대시보드 사무실에 세션으로 보일 수 있습니다.
 
 ## Claude 쪽 절차

@@ -117,13 +117,13 @@ test('cleanupEligible preview, pending, record use their own names and ages', ()
 test('displayRemote hides credentials and local paths', () => {
   expect(lib.displayRemote('https://user:tok@github.com/owner-a/repo-a.git?x=1')).toBe('owner-a/repo-a');
   expect(lib.displayRemote('git@github.com:owner-a/repo-a.git')).toBe('owner-a/repo-a');
-  expect(lib.displayRemote('https://user:pw@git.example.com/a/b.git')).toBe('https://git.example.com/a/b.git');
+  expect(lib.displayRemote('https://user:pw@git.example.com/a/b.git')).toBe('<원격 저장소>');
   expect(lib.displayRemote('C:\\Users\\kim\\tmp\\results.git')).toBe('<로컬 저장소>');
   expect(lib.displayRemote('/tmp/x/results.git')).toBe('<로컬 저장소>');
   expect(lib.displayRemote('file:///tmp/x/results.git')).toBe('<로컬 저장소>');
 });
 test('run record round trip and rejection', () => {
-  const t = lib.buildRunRecord(lib.buildRunJson(sampleRunInfo()), { allSha256: { 'run.json': 'a' }, exit: { code: 0, original: 0 }, publish: { state: 'published', folder: 'reviews/x' } });
+  const t = lib.buildRunRecord(lib.buildRunJson(sampleRunInfo()), { allSha256: { 'run.json': 'a'.repeat(64) }, exit: { code: 0, original: 0 }, publish: { state: 'published', folder: 'reviews/x' } });
   expect(lib.parseRunRecord(t)).toMatchObject({ runJson: { runId: sampleRunInfo().runId }, exit: { code: 0 } });
   expect(lib.parseRunRecord('{"runJson":{}}')).toBeNull();
   expect(lib.parseRunRecord('not json')).toBeNull();

@@ -48,9 +48,9 @@ function binFromPackage(pkgDir, binName) {
 function jsFromCmd(cmdPath) {
   let text;
   try { text = fs.readFileSync(cmdPath, 'utf8'); } catch { return null; }
-  const m = /"%(?:~?dp0)%?\\([^"%]+\.[cm]?js)"/i.exec(text);
+  const m = /"%(?:~?dp0)%?[\\/]?([^"%]+\.[cm]?js)"/i.exec(text);
   if (!m) return null;
-  const js = path.join(path.dirname(cmdPath), ...m[1].split('\\'));
+  const js = path.join(path.dirname(cmdPath), ...m[1].split(/[\\/]/));
   return isFile(js) ? js : null;
 }
 
@@ -138,17 +138,37 @@ function codexAuth(c) {
   const f = readOptional(path.join(home, 'config.toml'));
   if (f.missing) return { ok: true };
   if (f.error) return { ok: false, reason: 'config_unparsable' };
-  for (const raw of f.text.split(/\r?\n/)) {
-    const line = raw.replace(/#.*$/, '').trim();
-    if (!line) continue;
-    if (line.startsWith('[')) break;
-    const m = /^model_provider\s*=\s*(.+)$/.exec(line);
-    if (m) {
-      const v = m[1].trim().replace(/^["']|["']$/g, '');
-      if (v !== 'openai') return { ok: false, reason: 'other_provider' };
-    }
+  const t = parseTomlLite(f.text);
+  if (!t) return { ok: false, reason: 'config_unparsable' };
+  const top = t[''] || {};
+  // 실제로 적용되는 공급자: 선택한 프로필의 값이 있으면 그것, 없으면 최상위 값
+  let provider = top.model_provider;
+  if (top.profile !== undefined) {
+    const prof = t[`profiles.${top.profile}`];
+    if (prof && prof.model_provider !== undefined) provider = prof.model_provider;
   }
+  if (provider !== undefined && provider !== 'openai') return { ok: false, reason: 'other_provider' };
   return { ok: true };
+}
+
+// 인증 판정에 필요한 만큼만 읽는 TOML: [표] 머리와 key = "문자열" 줄. 판단할 수 없는 줄이 필요한 키에 있으면 null.
+function parseTomlLite(text) {
+  const out = { '': {} };
+  let cur = '';
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/^\s+|\s+$/g, '');
+    if (!line || line.startsWith('#')) continue;
+    const h = /^\[\s*([^\[\]]+?)\s*\](?:\s*#.*)?$/.exec(line);
+    if (h) { cur = h[1].split('.').map((x) => x.trim().replace(/^"(.*)"$|^'(.*)'$/, '$1$2')).join('.'); out[cur] = out[cur] || {}; continue; }
+    if (line.startsWith('[')) return null;
+    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    if (!['model_provider', 'profile'].includes(kv[1])) continue;
+    const v = /^"([^"\\]*)"\s*(?:#.*)?$|^'([^']*)'\s*(?:#.*)?$/.exec(kv[2]);
+    if (!v) return null;
+    out[cur][kv[1]] = v[1] ?? v[2];
+  }
+  return out;
 }
 
 function dotenvHasKey(text) {
@@ -237,10 +257,13 @@ function runAgent(kind, p) {
     if (killing) return killing;
     killing = (async () => {
       if (closed) return true;
-      await killTree(child && child.pid);
-      const ok = await Promise.race([closedP.then(() => true), new Promise((r) => setTimeout(() => r(false), KILL_WAIT_MS))]);
-      killConfirmed = ok;
-      return ok;
+      const treeOk = await (p.killTree || killTree)(child && child.pid);
+      let waitTimer;
+      const closedOk = await Promise.race([closedP.then(() => true), new Promise((r) => { waitTimer = setTimeout(() => r(false), KILL_WAIT_MS); })]);
+      clearTimeout(waitTimer);
+      // 트리 종료 명령이 실패했으면 자식이 닫혔어도 손자가 남았을 수 있다.
+      killConfirmed = closedOk && treeOk;
+      return killConfirmed;
     })();
     return killing;
   };
@@ -278,26 +301,40 @@ function runAgent(kind, p) {
   return { promise, kill, pid: child ? child.pid : 0 };
 }
 
-function runCli(cli, args, env, timeoutMs = 10e3) {
+function runCli(cli, args, env, timeoutMs = 10e3, signal) {
   return new Promise((resolve) => {
     let child;
     try { child = spawnCli(cli, args, { env, cwd: undefined, stdin: false }); } catch (e) { resolve({ code: null, stdout: '', stderr: String(e && e.message) }); return; }
     const out = [];
     const err = [];
-    const timer = setTimeout(() => { killTree(child.pid); }, timeoutMs);
+    let done = false;
+    let giveUp = null;
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer); clearTimeout(giveUp);
+      if (signal) signal.removeEventListener('abort', stop);
+      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+    };
+    // 끝내기로 했으면 트리를 죽이고, 파이프가 닫히지 않아도 정해진 시간 뒤에는 기다리지 않는다.
+    const stop = () => { killTree(child.pid); giveUp = setTimeout(() => finish(null), KILL_WAIT_MS); };
+    const timer = setTimeout(stop, timeoutMs);
+    if (signal) { if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true }); }
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => err.push(d));
     child.on('error', (e) => err.push(Buffer.from(String(e && e.message))));
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
-    });
+    child.on('close', (code) => finish(code));
   });
 }
 
 async function probeCli(kind, cli, runCliFn, env) {
   const r = await runCliFn(cli, ['--version'], env, 10e3);
-  if (r.code === 0) return { ok: true, version: (r.stdout.split(/\r?\n/).find((l) => l.trim()) || '').trim() };
+  if (r.code === 0) {
+    const first = (r.stdout.split(/\r?\n/).find((l) => l.trim()) || '').trim();
+    // 버전 줄만 남긴다. 경로나 다른 문구가 섞이면 버전 숫자만 쓴다.
+    const plain = /^[A-Za-z0-9 ._+()-]{1,80}$/.test(first) && /\d/.test(first) ? first : ((/\d+(?:\.\d+)+[0-9A-Za-z.+-]*/.exec(first) || ['unknown'])[0]);
+    return { ok: true, version: plain };
+  }
   const text = `${r.stdout || ''}\n${r.stderr || ''}`;
   if (kind === 'codex' && /optional dependenc|platform|Cannot find module|not (found|installed)/i.test(text)) {
     return { ok: false, state: 'cli_missing', reason: 'no_platform_package' };

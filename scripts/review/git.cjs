@@ -156,6 +156,8 @@ async function makeReviewCopy(ctx, repo, branch, commit, dest, requestPath, requ
   await step('fetch', ['fetch', '--quiet', '--no-tags', repo, `+refs/remotes/origin/${branch}:refs/heads/review-base`], dest, T.clone);
   await step('checkout', ['checkout', '--quiet', '--detach', commit], dest);
   try { fs.rmSync(path.join(dest, '.git', 'FETCH_HEAD'), { force: true }); } catch { throw new Error('copy_failed: fetch_head'); }
+  // reflog에는 fetch한 원본 저장소 경로가 남는다. 사본에는 필요 없으므로 지운다.
+  try { fs.rmSync(path.join(dest, '.git', 'logs'), { recursive: true, force: true }); } catch { throw new Error('copy_failed: reflog'); }
   if (fs.existsSync(path.join(dest, '.git', 'FETCH_HEAD'))) throw new Error('copy_failed: fetch_head');
   const head = await step('head_mismatch', ['rev-parse', 'HEAD'], dest);
   if (head.stdout.trim() !== commit) throw new Error('copy_failed: head_mismatch');
